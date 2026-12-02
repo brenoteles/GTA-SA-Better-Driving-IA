@@ -24,6 +24,9 @@ RW = 0x1803FFFF                  # RenderWare 3.6.0.3 (San Andreas)
 TEX = 512                        # texture size: 50 m of ground (5 cells of 10 m)
 TEX_M = 50.0
 SURFACE_TARMAC = 1
+# The faces' lighting (day in the low nibble, night in the high, 0..15): vehicles take their brightness from the ground
+# under their wheels, and at 0 every car on the platform was drawn almost black
+LIGHTING = 0x8F
 # Obstacles the proving ground puts on its road (ProvingGround.h, track piece O): a bump for one side of the car (1 m
 # wide, 3 m long, 0.18 m high, a sine) and a kicker across the lane (4 m wide, a 7 m ramp up to 0.45 m and a drop:
 # the car hops). Origin: the middle of their base; length along y (the car's forward)
@@ -231,7 +234,7 @@ def mesh_col(name, model_id, verts, tris):
     body += struct.pack('<I', len(verts)) + b''.join(struct.pack('<3f', *v) for v in verts)
     body += struct.pack('<I', len(tris))
     for a, b, c in tris:
-        body += struct.pack('<3I4B', a, b, c, SURFACE_TARMAC, 0, 255, 0)
+        body += struct.pack('<3I4B', a, b, c, SURFACE_TARMAC, 0, 255, LIGHTING)
     return b'COLL' + struct.pack('<I', len(body)) + body
 
 
@@ -256,7 +259,7 @@ def col():
     faces = [(0, 1, 2), (0, 2, 3)]
     body += struct.pack('<I', len(faces))
     for a, b, c in faces:
-        body += struct.pack('<3I4B', a, b, c, SURFACE_TARMAC, 0, 255, 0)
+        body += struct.pack('<3I4B', a, b, c, SURFACE_TARMAC, 0, 255, LIGHTING)
     return b'COLL' + struct.pack('<I', len(body)) + body
 
 

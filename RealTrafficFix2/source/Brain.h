@@ -1,0 +1,802 @@
+#pragma once
+// Brain: the traffic AI redone (2026-12-02). Every car the brain drives publishes its intent (the path it will drive, its
+// lane centre with a lane change's S on it, and the acceleration it plans), and plans against everyone's predicted motion:
+//  - World: once a frame, every vehicle and ped: position, speed, size, and its path for the next ~5 s (a brain car's own
+//    intent; anything else: its heading and yaw rate, at its speed)
+//  - Conflicts: each neighbour's predicted positions (every 0.25 s up to 5 s) projected onto our own path: where and when
+//    it is inside our corridor. Ahead in our lane = a leader (IDM, with its planned braking known: no waiting for the
+//    speed difference to show it). Crossing, merging, cutting in = a conflict decided once per pair (who goes first:
+//    already there, lights, lane keeper over lane changer, straight over turning, first to arrive, then the pool index;
+//    kept 1.5 s so the two never both wait or both go). The one that yields plans in space-time: the fastest
+//    acceleration that keeps it out of the other's path at those times, with a braking fallback (comfortable, else hard)
+//  - Speed: IDM+ free road, leaders, the stop line of a red light, and the curves of its own path (backward pass at its
+//    comfortable braking) and the route's (curveSpeed)
+//  - Lanes (the user: "trocam muito de faixa, nao a seguem de maneira inteligente"): a lane change only for a real gain
+//    (MOBIL: the acceleration won over a threshold, polite to the one behind, safe for it), for the route's lane, or for a
+//    lane that ends; never back into the lane just left for 12 s; at least the profile's interval between changes
+//  - Driving: pure pursuit from the rear axle on the intent at every speed (the game no longer steers in queues),
+//    a sideways nudge inside the lane away from anyone too close beside, and the pedals set directly from the planned
+//    acceleration (feedforward + integral on the measured one)
+namespace Brain {
+
+static bool enabled = true;
+static float cfgHorizon = 5.0f;          // s of prediction
+static float cfgPoliteness = 0.3f;       // MOBIL: weight of the gain/loss of the one behind in the new lane
+static float cfgChangeThreshold = 0.5f;  // m/s2 an overtake must win (x 1.6 for calm drivers, x 0.8 aggressive)
+static float cfgMinChangeInterval = 8.0f; // s between two lane changes of a driver (or its profile's, if longer)
+static float cfgReturnBlock = 12.0f;     // s before going back into the lane it left
+static float cfgHeadwayCalm = 1.5f, cfgHeadwayAggressive = 0.8f; // s to the car ahead
+static float cfgCornerUse = 1.0f;        // x the curve grip of the legacy planner
+static float cfgSideClearance = 0.9f;    // m wanted to a car beside before nudging away from it
+
+static constexpr int kPts = 48;          // intent points, every kDs m (144 m)
+static constexpr float kDs = 3.0f;
+static constexpr float kDt = 0.25f;
+static constexpr int kSamples = 21;      // 0..5 s
+
+// stats (AutoTest's live line and summary)
+static int statPlans = 0, statYields = 0, statLaneChanges = 0, statLaneAborts = 0, statRouteChanges = 0, statFlips = 0,
+    statOff = 0, statEmergency = 0, statNudge = 0, statHold = 0, statSharp = 0;
+
+struct Agent {
+    CVehicle* veh = nullptr;
+    ExtendedData* x = nullptr;   // brain cars
+    int idx = 0;                 // pool index (vehicles), 10000+ for peds
+    bool brain = false;
+    CVector2D pos, fwd;
+    CVector2D off = CVector2D(0.0f, 0.0f); // where it is, from the start of its intent (eased out along it)
+    float z = 0.0f, speed = 0.0f, accel = 0.0f, halfL = 2.2f, halfW = 1.0f;
+    const CVector2D* pts = nullptr;
+    int n = 0;
+    CVector2D own[kPts];
+    bool changing = false, turning = false, mustStop = false;
+    float stillTime = 0.0f;
+};
+static std::vector<Agent> world;
+static std::unordered_map<CVehicle*, int> agentOf;
+
+struct PairDecision { CVehicle* winner; unsigned int since, seen; };
+static std::unordered_map<unsigned long long, PairDecision> pairs;
+
+static unsigned long long PairKey(const void* a, const void* b) {
+    const unsigned long long x = reinterpret_cast<uintptr_t>(a), y = reinterpret_cast<uintptr_t>(b);
+    return x < y ? (x << 32) ^ y : (y << 32) ^ x;
+}
+
+static void BuildWorld() {
+    world.clear();
+    agentOf.clear();
+    const CVector cam = TheCamera.GetPosition();
+    for (int i = 0; i < CPools::ms_pVehiclePool->m_nSize; i++) {
+        CVehicle* v = CPools::ms_pVehiclePool->GetAt(i);
+        if (!v || v->m_nStatus == STATUS_WRECKED) continue;
+        const CVector p = v->GetPosition();
+        if ((p - cam).Magnitude() > 400.0f) continue;
+        Agent a;
+        a.veh = v;
+        a.idx = i;
+        a.pos = p.To2D();
+        a.z = p.z;
+        a.fwd = v->GetForward().To2D();
+        const float fl = a.fwd.Magnitude();
+        a.fwd = fl > 0.01f ? a.fwd * (1.0f / fl) : CVector2D(1.0f, 0.0f);
+        CVector mn, mx;
+        GetEntityDimensions(v, mn, mx);
+        a.halfL = std::max(mx.y, -mn.y);
+        a.halfW = std::max(mx.x, -mn.x);
+        const CVector2D vel = v->m_vecMoveSpeed.To2D() * GAME_SPEED_TO_MPS;
+        a.speed = std::max(CVector2D::Dot(vel, a.fwd), 0.0f);
+        ExtendedData& x = vehExData.Get(v);
+        a.brain = x.brainOn && x.brainFrame + 2 >= frameCounter && x.intentN >= 3;
+        if (a.brain) {
+            a.x = &x;
+            a.pts = x.intent;
+            a.n = x.intentN;
+            a.accel = x.brainAccel;
+            a.changing = x.laneState == LANE_CHANGING;
+            a.turning = x.turnSide != 0 && x.turnDist < 35.0f;
+            a.mustStop = x.brainMustStop;
+            a.stillTime = x.stillTime;
+            a.off = a.pos - x.intent[0];
+        }
+        else {
+            // its heading and yaw rate, at its speed (a car reversing: its own velocity)
+            const float sp = vel.Magnitude();
+            CVector2D dir = a.fwd;
+            if (sp > 1.0f && CVector2D::Dot(vel, a.fwd) < 0.0f) { dir = vel * (1.0f / sp); a.speed = sp; }
+            const float k = sp > 2.0f ? std::clamp(v->m_vecTurnSpeed.z * GAME_SPEED_TO_MPS / sp, -0.08f, 0.08f) : 0.0f;
+            float h = std::atan2(dir.y, dir.x);
+            CVector2D q = a.pos;
+            for (int s = 0; s < kPts; s++) {
+                a.own[s] = q;
+                q += CVector2D(std::cos(h), std::sin(h)) * kDs;
+                h += k * kDs;
+            }
+            a.pts = nullptr;
+            a.n = kPts;
+        }
+        world.push_back(a);
+    }
+    for (int i = 0; i < CPools::ms_pPedPool->m_nSize; i++) {
+        CPed* ped = CPools::ms_pPedPool->GetAt(i);
+        if (!ped || ped->bInVehicle || !ped->IsAlive()) continue;
+        const CVector p = ped->GetPosition();
+        if ((p - cam).Magnitude() > 150.0f) continue;
+        Agent a;
+        a.idx = 10000 + i;
+        a.pos = p.To2D();
+        a.z = p.z;
+        a.halfL = a.halfW = 0.4f;
+        const CVector2D vel = ped->m_vecMoveSpeed.To2D() * GAME_SPEED_TO_MPS;
+        a.speed = vel.Magnitude();
+        a.fwd = a.speed > 0.2f ? vel * (1.0f / a.speed) : CVector2D(1.0f, 0.0f);
+        for (int s = 0; s < kPts; s++) a.own[s] = a.pos + a.fwd * (kDs * s);
+        a.n = kPts;
+        world.push_back(a);
+    }
+    for (int i = 0; i < static_cast<int>(world.size()); i++) {
+        if (!world[i].pts) world[i].pts = world[i].own;
+        if (world[i].veh) agentOf[world[i].veh] = i;
+    }
+    // decisions not looked at for 3 s are gone
+    if (frameCounter % 60 == 0) {
+        const unsigned int now = CTimer::m_snTimeInMilliseconds;
+        for (auto it = pairs.begin(); it != pairs.end();) it = now - it->second.seen > 3000 ? pairs.erase(it) : std::next(it);
+    }
+}
+
+// distance driven in t s from v with a for up to 2 s (then its speed held), never backwards
+static float Travel(float v, float a, float t) {
+    const float ta = std::min(t, 2.0f);
+    if (a < 0.0f && v + a * ta < 0.0f) return v * v / (-2.0f * a);
+    const float d = v * ta + 0.5f * a * ta * ta;
+    return d + std::max(v + a * ta, 0.0f) * (t - ta);
+}
+
+static CVector2D PointAt(const CVector2D* pts, int n, float d, CVector2D* dirOut = nullptr) {
+    const float f = std::max(d, 0.0f) / kDs;
+    int k = std::min(static_cast<int>(f), n - 2);
+    const CVector2D seg = pts[k + 1] - pts[k];
+    const float len = std::max(seg.Magnitude(), 0.001f);
+    if (dirOut) *dirOut = seg * (1.0f / len);
+    return pts[k] + seg * (f - k); // past the end: straight on
+}
+
+// where p is along our path (s, m from pts[0]) and right of it (d), and the path's direction there
+static float Project(const CVector2D* pts, int n, const CVector2D& p, float& s, float& d, CVector2D& dir) {
+    float best = 1e9f;
+    for (int k = 0; k + 1 < n; k++) {
+        const CVector2D a = pts[k], ab = pts[k + 1] - a;
+        const float len = std::max(ab.Magnitude(), 0.001f);
+        const CVector2D u = ab * (1.0f / len);
+        const float along = CVector2D::Dot(p - a, u);
+        const float t = (k == 0) ? std::min(along, len) : (k + 2 == n ? std::max(along, 0.0f) : std::clamp(along, 0.0f, len));
+        const CVector2D q = a + u * t;
+        const float dist = (p - q).Magnitude();
+        if (dist < best) {
+            best = dist;
+            s = k * kDs + t * (kDs / len);
+            d = CVector2D::Dot(p - a, CVector2D(u.y, -u.x));
+            dir = u;
+        }
+    }
+    return best;
+}
+
+static float Idm(float v, float vl, float gap, float a, float b, float T, float s0, float vdes) {
+    const float free = a * (1.0f - std::pow(std::min(v / std::max(vdes, 0.5f), 2.0f), 4.0f));
+    const float sStar = s0 + std::max(0.0f, v * T + v * (v - vl) / (2.0f * std::sqrt(a * b)));
+    const float inter = a * (1.0f - (sStar / std::max(gap, 0.1f)) * (sStar / std::max(gap, 0.1f)));
+    return std::min(free, inter);
+}
+
+// a lane's centre line (lane laneF across the route's links) sampled every kDs from where the car is
+static int SampleLane(const ExtendedData& x, CVehicle* veh, float laneF, CVector2D* out, float& offsetOut,
+    const std::function<float(float)>& lateral = nullptr) {
+    LaneLine line;
+    BuildLaneLine(x, laneF, line);
+    if (line.n < 3) return 0;
+    float s0, right;
+    ProjectOnLine(line, veh->GetPosition().To2D(), s0, right);
+    offsetOut = right;
+    const float end = line.cum[line.n - 1];
+    int n = 0;
+    for (; n < kPts; n++) {
+        const float s = s0 + n * kDs;
+        if (s > end + 0.01f) break;
+        CVector2D p = LinePointAt(line, s);
+        if (lateral) {
+            const CVector2D t = LinePointAt(line, std::min(s + 1.0f, end)) - LinePointAt(line, std::max(s - 1.0f, 0.0f));
+            const float tl = std::max(t.Magnitude(), 0.001f);
+            p += CVector2D(t.y, -t.x) * (lateral(n * kDs) / tl);
+        }
+        out[n] = p;
+    }
+    return n;
+}
+
+struct EgoCtx {
+    CVehicle* veh;
+    ExtendedData* x;
+    const Agent* me;
+    float v, halfL, halfW, a, b, bMax, T, s0, vdes, aggr;
+};
+
+// the car ahead in a lane (pts: that lane from the car), and the one behind
+struct LaneNeighbours { const Agent* lead = nullptr; float leadGap = 1000.0f, leadV = 0.0f; const Agent* back = nullptr; float backGap = 1000.0f; };
+static LaneNeighbours FindInLane(const EgoCtx& e, const CVector2D* pts, int n) {
+    LaneNeighbours r;
+    for (const Agent& o : world) {
+        if (o.veh == e.veh || std::abs(o.z - e.me->z) > 4.0f) continue;
+        if ((o.pos - e.me->pos).MagnitudeSqr() > 150.0f * 150.0f) continue;
+        float s, d;
+        CVector2D dir;
+        const float dist = Project(pts, n, o.pos, s, d, dir);
+        if (std::abs(d) > 2.2f || dist > 3.0f || CVector2D::Dot(o.fwd, dir) < 0.5f) continue;
+        if (s > 0.0f) {
+            const float gap = s - o.halfL - e.halfL;
+            if (gap < r.leadGap) { r.leadGap = gap; r.lead = &o; r.leadV = o.speed * CVector2D::Dot(o.fwd, dir); }
+        }
+        else {
+            const float gap = -s - o.halfL - e.halfL;
+            if (gap < r.backGap) { r.backGap = gap; r.back = &o; }
+        }
+    }
+    return r;
+}
+
+static float IdmBehind(const EgoCtx& e, const LaneNeighbours& ln) {
+    if (!ln.lead) return Idm(e.v, e.v, 1000.0f, e.a, e.b, e.T, e.s0, e.vdes);
+    float vl = ln.leadV;
+    if (ln.lead->brain && ln.lead->accel < -0.5f) vl = std::max(vl + ln.lead->accel * 0.6f, 0.0f); // its braking, known
+    return Idm(e.v, vl, ln.leadGap, e.a, e.b, e.T, e.s0, e.vdes);
+}
+
+// The one behind in a lane, with us ahead at gap: the acceleration it would need (its own driver's if it is a brain car)
+static float FollowerAccel(const Agent& f, float gap, float vAhead) {
+    float a = 2.0f, b = 3.0f, T = 1.2f, s0 = 2.0f;
+    if (f.x) {
+        const DriverProfile& p = profiles[f.x->profile];
+        a = std::min(p.accel, FULL_THROTTLE_ACCEL);
+        b = std::max(p.decel, 2.5f);
+        T = Lerp(cfgHeadwayCalm, cfgHeadwayAggressive, f.x->aggression);
+        s0 = p.minGap + 1.0f;
+    }
+    return Idm(f.speed, vAhead, gap, a, b, T, s0, std::max(f.speed, 5.0f) * 1.2f);
+}
+
+// Who goes first at a conflict, once per pair (kept 1.5 s). tMe/tOther: when each gets to the conflict, tMeClear: when we're past it
+static bool OtherGoesFirst(const EgoCtx& e, const Agent& o, float tMe, float tMeClear, float tOther, bool otherAlreadyIn) {
+    const unsigned int now = CTimer::m_snTimeInMilliseconds;
+    if (otherAlreadyIn) return true;
+    if (!o.brain) return !(tMeClear + 1.0f < tOther); // the player, peds, cars the brain doesn't drive: only if clearly first
+    const unsigned long long key = PairKey(e.veh, o.veh);
+    auto it = pairs.find(key);
+    if (it != pairs.end() && now - it->second.since < 1500) {
+        it->second.seen = now;
+        // deadlock: we wait for one that waits too (both still over 4 s): we go
+        if (it->second.winner == o.veh && e.x->stillTime > 4.0f && o.stillTime > 4.0f && now - it->second.since > 1000) {
+            it->second.winner = e.veh;
+            it->second.since = now;
+            statFlips++;
+        }
+        // it should be yielding to us (for 0.3 s now) and still comes into our way: it can't stop, we give way after all
+        if (it->second.winner == e.veh && o.brain && now - it->second.since > 300) return true;
+        return it->second.winner == o.veh;
+    }
+    const bool meChanging = e.x->laneState == LANE_CHANGING, meTurning = e.x->turnSide != 0 && e.x->turnDist < 35.0f;
+    bool otherFirst;
+    if (e.x->brainMustStop && !o.mustStop) otherFirst = true;
+    else if (o.mustStop && !e.x->brainMustStop) otherFirst = false;
+    else if (o.changing != meChanging) otherFirst = meChanging ? !(tMe + 1.0f < tOther) : (tOther + 1.0f < tMe);
+    else if (o.turning != meTurning) otherFirst = meTurning ? !(tMe + 1.5f < tOther) : (tOther + 1.5f < tMe);
+    else if (std::abs(tMe - tOther) > 0.4f) otherFirst = tOther < tMe;
+    else otherFirst = o.idx < e.me->idx;
+    pairs[key] = { otherFirst ? o.veh : e.veh, now, now };
+    return otherFirst;
+}
+
+struct Window { float t, sLo; };
+
+// The fastest acceleration (now, for 1 s) that keeps our front behind every window (sLo at time t), with a fallback
+// braking after it
+static bool Feasible(float v, float a, float fallback, float front, const std::vector<Window>& w) {
+    for (const Window& k : w) {
+        float d;
+        const float t1 = 1.0f;
+        if (k.t <= t1) d = Travel(v, a, k.t);
+        else {
+            const float d1 = Travel(v, a, t1), v1 = std::max(v + a * t1, 0.0f);
+            const float tb = k.t - t1, tStop = v1 / fallback;
+            d = d1 + (tb >= tStop ? v1 * v1 / (2.0f * fallback) : v1 * tb - 0.5f * fallback * tb * tb);
+        }
+        if (front + d > k.sLo) return false;
+    }
+    return true;
+}
+
+static bool Eligible(CVehicle* veh, ExtendedData& x) {
+    if (!enabled) return false;
+    const int sub = veh->m_nVehicleSubClass;
+    if (sub != VEHICLE_AUTOMOBILE && sub != VEHICLE_MTRUCK && sub != VEHICLE_QUAD) return false;
+    const unsigned int now = CTimer::m_snTimeInMilliseconds;
+    if (now < x.brainOffUntil || now < x.crashoutUntil || x.bypassUntil) return false;
+    const char ta = veh->m_autoPilot.m_nTempAction;
+    if (ta == TEMPACT_REVERSE || ta == TEMPACT_REVERSE_LEFT || ta == TEMPACT_REVERSE_RIGHT) return false;
+    if (veh->bSirenOrAlarm && veh->m_nModelIndex != MODEL_MRWHOOP) return false;
+    return true;
+}
+
+static void StartChange(ExtendedData& x, int from, int to, float fromF, float v, bool route) {
+    const unsigned int now = CTimer::m_snTimeInMilliseconds;
+    x.laneState = LANE_CHANGING;
+    x.changeOrigin = from;
+    x.changeTarget = to;
+    x.changeFromF = fromF;
+    x.changeStart = now;
+    x.changeDuration = std::clamp(Lerp(3.6f, 2.6f, x.aggression) + v * 0.01f, 2.4f, 4.2f);
+    x.changeAfter = LANE_KEEP;
+    x.changeArrived = false;
+    x.pendingLane = -1;
+    x.lastLaneChange = now; // (an abort and a new try right after it zig-zagged)
+    x.laneAction = route ? 4 : (to > from ? 2 : 1);
+    statLaneChanges++;
+    if (route) statRouteChanges++;
+}
+
+// The plan of one car this frame (from ProcessVehicle): its intent, lane, acceleration
+static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, float decel, float grip) {
+    const unsigned int now = CTimer::m_snTimeInMilliseconds;
+    const DriverProfile& prof = profiles[x.profile];
+    CAutoPilot& ap = veh->m_autoPilot;
+    auto ai = agentOf.find(veh);
+    if (ai == agentOf.end()) return;
+    const Agent& me = world[ai->second];
+    statPlans++;
+
+    EgoCtx e{ veh, &x, &me };
+    e.v = me.speed;
+    e.halfL = me.halfL;
+    e.halfW = me.halfW;
+    e.aggr = x.aggression;
+    e.a = std::clamp(accel, 1.0f, FULL_THROTTLE_ACCEL);
+    e.b = std::max(decel, 2.5f);
+    e.bMax = std::clamp(GetModelLimits(veh).decel * 0.9f, 5.0f, 9.0f);
+    e.T = Lerp(cfgHeadwayCalm, cfgHeadwayAggressive, e.aggr) * ((x.roadType == ROAD_HIGHWAY || x.roadType == ROAD_FAST) ? 0.85f : 1.0f);
+    e.s0 = prof.minGap + 1.0f;
+    e.vdes = std::max(desired, 1.0f);
+
+    // Lanes here, and the lane it is in (from where it really is)
+    const int lanes = x.pathCount > 2 && x.pathLinkOk[1] ? std::max<int>(x.pathLanes[1], 1) : 1;
+    float off0 = 0.0f;
+    CVector2D tmp[kPts];
+    const int n0 = SampleLane(x, veh, 0.0f, tmp, off0);
+    const float laneGeo = n0 >= 3 ? off0 / LANE_WIDTH : static_cast<float>(ap.m_nNextLane);
+    const int laneNow = std::clamp(static_cast<int>(std::floor(laneGeo + 0.5f)), 0, lanes - 1);
+    if (x.brainLane < 0 || !x.brainOn) x.brainLane = laneNow;
+    if (x.laneState != LANE_CHANGING) {
+        x.brainLane = std::clamp(x.brainLane, 0, lanes - 1);
+        // the junction put it in another lane than it thinks (off by most of a lane for 1 s): that one
+        if (std::abs(laneGeo - x.brainLane) > 0.7f) {
+            if (!x.brainLaneOffSince) x.brainLaneOffSince = now;
+            else if (now - x.brainLaneOffSince > 1000) { x.brainLane = laneNow; x.brainLaneOffSince = 0; }
+        }
+        else x.brainLaneOffSince = 0;
+        if (x.laneState != LANE_KEEP) x.laneState = LANE_KEEP;
+    }
+
+    // Its intent: the lane's centre, or the S of a lane change onto the target lane
+    float offTmp = 0.0f;
+    if (x.laneState == LANE_CHANGING) {
+        const float T = std::max(x.changeDuration, 0.5f);
+        const float p0 = (now - x.changeStart) / (T * 1000.0f);
+        const float span = (x.changeFromF - x.changeTarget) * LANE_WIDTH; // > 0: it starts right of the target
+        const float vv = std::max(e.v, 3.0f);
+        x.intentN = SampleLane(x, veh, static_cast<float>(x.changeTarget), x.intent, offTmp, [&](float s) {
+            const float tau = std::clamp(p0 + s / vv / T, 0.0f, 1.0f);
+            return span * (1.0f - tau * tau * (3.0f - 2.0f * tau));
+        });
+        const float progress = p0;
+        const float lateralLeft = offTmp; // right of the target lane's centre
+        if (progress >= 1.0f && (std::abs(lateralLeft) < 0.6f || progress > 1.5f)) {
+            x.laneState = LANE_KEEP;
+            x.brainLeftLane = x.changeOrigin;
+            x.brainLeftAt = now;
+            x.brainLane = x.changeTarget;
+            x.lastLaneChange = now;
+        }
+    }
+    else x.intentN = SampleLane(x, veh, static_cast<float>(x.brainLane), x.intent, offTmp);
+    if (x.intentN < 3) {
+        // no road data: straight on along its heading (the game steers)
+        for (int k = 0; k < kPts; k++) x.intent[k] = me.pos + me.fwd * (kDs * k);
+        x.intentN = kPts;
+        x.brainLineOk = false;
+    }
+    else x.brainLineOk = true;
+    if (x.laneState != LANE_CHANGING || ap.m_nNextLane != x.changeTarget) {
+        const int gameLane = x.laneState == LANE_CHANGING ? x.changeTarget : x.brainLane;
+        ap.m_nCurrentLane = ap.m_nNextLane = static_cast<char>(std::clamp(gameLane, 0, 15));
+    }
+    const CVector2D* P = x.intent;
+    const int N = x.intentN;
+
+    // Speed limits along its path: curves (backward pass at its comfortable braking), the route's curves and junction turns
+    float vAllowed = std::min(e.vdes, x.curveSpeed);
+    eSpeedLimiter lim = vAllowed < e.vdes ? (x.curveIsJunction ? LIMIT_JUNCTION : LIMIT_CURVE) : LIMIT_DESIRED;
+    if (x.brainLineOk) {
+        const float g = std::max(grip * cfgCornerUse, 0.2f) * GRAVITY;
+        for (int k = 2; k + 2 < N; k++) {
+            const CVector2D a = P[k - 2], b = P[k], c = P[k + 2];
+            const float ab = (b - a).Magnitude(), bc = (c - b).Magnitude(), ac = (c - a).Magnitude();
+            if (ab < 1.0f || bc < 1.0f) continue;
+            const float kap = std::abs(2.0f * CVector2D::Cross(b - a, c - b) / (ab * bc * ac));
+            if (kap < 1e-3f) continue;
+            // tight turns (junctions, under 40 m): no more than 0.4-0.6 g, with traffic all round (at the tyres' limit
+            // they slid wide into the cars waiting on the other road)
+            const float gHere = kap > 1.0f / 40.0f ? std::min(g, Lerp(0.4f, 0.6f, e.aggr) * GRAVITY) : g;
+            const float vc = std::sqrt(gHere / kap);
+            const float dist = std::max(k * kDs - e.halfL, 0.0f);
+            const float va = std::sqrt(vc * vc + 2.0f * e.b * dist);
+            if (va < vAllowed) { vAllowed = va; lim = LIMIT_CURVE; }
+        }
+    }
+    float aCmd = std::min(e.a * (1.0f - std::pow(std::min(e.v / e.vdes, 2.0f), 4.0f)), (vAllowed - e.v) * 1.5f);
+    // Still turning hard (out of a junction): no gas until the turn opens (on the gas at 0.8 g sideways the car ran wide
+    // into the queue on the road it turned into)
+    const float latNow = std::abs(veh->m_vecTurnSpeed.z * GAME_SPEED_TO_MPS) * e.v;
+    if (latNow > Lerp(0.4f, 0.6f, e.aggr) * GRAVITY && aCmd > 0.0f) { aCmd = 0.0f; lim = LIMIT_HEADING; }
+
+    // Red light (or a yellow it can stop for): a car standing at the stop line
+    x.brainMustStop = false;
+    const bool obeys = DrivingStyleObeysLights(ap.m_nCarDrivingStyle) && !x.runsRedLights && now >= x.ignoreLightsUntil;
+    if (obeys && (x.lightColor == LIGHT_RED || x.lightColor == LIGHT_YELLOW)) {
+        const float gap = x.lightDist - e.halfL + 0.5f;
+        const float yellowDecel = Lerp(3.5f, 2.5f, e.aggr);
+        const bool stop = x.lightColor == LIGHT_RED ? e.v * e.v / (2.0f * e.bMax) < gap + 2.0f : e.v * e.v / (2.0f * yellowDecel) < gap;
+        if (stop && gap > -1.0f) {
+            x.brainMustStop = true;
+            const float aL = Idm(e.v, 0.0f, std::max(gap, 0.1f), e.a, e.b, 0.3f, 0.5f, e.vdes);
+            if (aL < aCmd) { aCmd = aL; lim = LIMIT_LIGHT; }
+        }
+    }
+
+    // Everyone near: leaders (IDM) and the conflicts it yields at (space-time windows)
+    const float range = std::clamp(30.0f + e.v * cfgHorizon, 40.0f, 220.0f);
+    const Agent* leader = nullptr;
+    float leaderGap = 1000.0f, leaderV = 0.0f;
+    std::vector<Window> windows;
+    bool emergency = false, giveUpChange = false;
+    float nudgeR = 0.0f, nudgeL = 0.0f; // room wanted on each side (m)
+    for (const Agent& o : world) {
+        if (o.veh == veh || std::abs(o.z - me.z) > 4.0f) continue;
+        const CVector2D rel = o.pos - me.pos;
+        if (rel.MagnitudeSqr() > range * range) continue;
+        // where it is now, along/across our path
+        float s0, d0;
+        CVector2D dir0;
+        Project(P, N, o.pos, s0, d0, dir0);
+        const float cosH0 = CVector2D::Dot(o.fwd, dir0), sinH0 = std::sqrt(std::max(1.0f - cosH0 * cosH0, 0.0f));
+        const float extD0 = o.halfL * sinH0 + o.halfW * std::abs(cosH0), extS0 = o.halfL * std::abs(cosH0) + o.halfW * sinH0;
+        // beside us: keep away inside the lane
+        if (s0 + extS0 > -e.halfL - 1.0f && s0 - extS0 < e.halfL + 1.0f && std::abs(d0) < 5.0f) {
+            const float clear = std::abs(d0) - extD0 - e.halfW;
+            if (clear < cfgSideClearance && clear > -0.5f) {
+                if (d0 > 0.0f) nudgeL = std::max(nudgeL, cfgSideClearance - clear); // it is on our right: go left
+                else nudgeR = std::max(nudgeR, cfgSideClearance - clear);
+            }
+        }
+        // its future, against our corridor
+        const float margin = 0.3f + 0.01f * e.v;
+        int first = -1;
+        float firstLo = 0.0f, firstHi = 0.0f, firstCos = 1.0f;
+        float sLo[kSamples];
+        bool in[kSamples];
+        for (int k = 0; k < kSamples; k++) {
+            const float t = k * kDt;
+            CVector2D od;
+            const float travel = Travel(o.speed, o.accel, t);
+            // from where it really is (off its lane's centre, waiting askew), easing onto its path
+            const CVector2D p = PointAt(o.pts, o.n, travel, &od) + o.off * std::max(1.0f - travel / (8.0f + 1.5f * o.speed), 0.0f);
+            if (o.speed < 0.5f) od = o.fwd;
+            float s, d;
+            CVector2D dir;
+            const float dist = Project(P, N, p, s, d, dir);
+            const float c = CVector2D::Dot(od, dir), sn = std::sqrt(std::max(1.0f - c * c, 0.0f));
+            const float extD = o.halfL * sn + o.halfW * std::abs(c), extS = o.halfL * std::abs(c) + o.halfW * sn;
+            in[k] = std::abs(d) < e.halfW + extD + margin && dist < 15.0f && s > -e.halfL - extS - 1.0f;
+            sLo[k] = s - extS;
+            if (in[k] && first < 0) { first = k; firstLo = s - extS; firstHi = s + extS; firstCos = c; }
+        }
+        if (first < 0) continue;
+        const float tFirst = first * kDt;
+        // behind us when it gets to our path: its job (its brain yields, or it's the car following us)
+        if (firstHi < -e.halfL + Travel(e.v, 0.0f, tFirst)) continue;
+        // Going our way (cutting in, merging, a lane change, the car ahead): where it is when it comes in decides.
+        // Ahead of us then: the car ahead. Beside us: the one keeping its lane goes first, the one changing lanes gives
+        // up its change (or falls back). (Both used to go: the one changing ignored the car behind as "its job", the one
+        // keeping its lane took the way as its own)
+        if (firstCos > 0.5f) {
+            const float meFrontAt = e.halfL + Travel(e.v, 0.0f, tFirst);
+            if (firstLo > meFrontAt + 1.0f || (first <= 2 && firstLo > e.halfL - 0.5f)) {
+                const float gap = std::max(firstLo - e.halfL, 0.1f);
+                float vl = o.speed * firstCos;
+                if (o.brain && o.accel < -0.5f) vl = std::max(vl + o.accel * 0.6f, 0.0f);
+                const float aL = Idm(e.v, vl, gap, e.a, e.b, e.T, e.s0, e.vdes);
+                if (gap < leaderGap) { leaderGap = gap; leader = &o; leaderV = vl; }
+                if (aL < aCmd) { aCmd = aL; lim = first <= 2 ? LIMIT_LEADER : LIMIT_YIELD; }
+                continue;
+            }
+            const bool meChanging = x.laneState == LANE_CHANGING;
+            const bool iGo = meChanging != o.changing ? !meChanging : (o.brain ? me.idx < o.idx : false);
+            if (iGo) continue;
+            if (meChanging) giveUpChange = true;
+            // (and at a crawl: no creeping into its side)
+            if (e.v > 2.0f && aCmd > -1.5f) { aCmd = -1.5f; lim = LIMIT_YIELD; }
+            else if (e.v <= 2.0f && aCmd > 0.0f) { aCmd = 0.0f; lim = LIMIT_YIELD; }
+            continue;
+        }
+        // beside us, overlapping, across our way: the nudge's job
+        if (first == 0 && firstLo < e.halfL && firstHi > -e.halfL) continue;
+        // crossing, cutting across: who goes first
+        const float distToIt = std::max(firstLo - e.halfL, 0.0f);
+        const float vEst = std::max(e.v, 3.0f);
+        const float tMe = distToIt / vEst, tMeClear = tMe + (firstHi - firstLo + 2.0f * e.halfL) / vEst;
+        // about to hit (constant speeds, within 1 s): brake whoever has the way
+        if (tFirst <= 1.0f && tMe <= 1.0f && distToIt < 2.0f + e.v * 0.8f) emergency = true;
+        if (!OtherGoesFirst(e, o, tMe, tMeClear, tFirst, first == 0)) continue;
+        statYields++;
+        for (int k = 0; k < kSamples; k++) {
+            if (!in[k]) continue;
+            // half a second either side of its time there
+            float lo = sLo[k];
+            for (int j = std::max(k - 2, 0); j <= std::min(k + 2, kSamples - 1); j++) if (in[j]) lo = std::min(lo, sLo[j]);
+            windows.push_back({ k * kDt, lo - 1.5f });
+        }
+    }
+    bool yielding = false;
+    if (!windows.empty()) {
+        float best = -e.bMax;
+        bool found = false;
+        for (float fb : { e.b * 1.2f, e.bMax }) {
+            for (float a = aCmd; a >= -e.bMax - 0.01f; a -= 0.5f) {
+                if (Feasible(e.v, a, fb, e.halfL, windows)) { best = a; found = true; break; }
+            }
+            if (found) break;
+        }
+        if (best < aCmd - 0.05f) { aCmd = best; lim = LIMIT_YIELD; yielding = true; }
+    }
+    if (emergency && aCmd > -e.bMax * 0.6f && e.v > 2.0f) { aCmd = std::min(aCmd, -e.bMax * 0.6f); lim = LIMIT_YIELD; statEmergency++; }
+    aCmd = std::clamp(aCmd, -e.bMax * 1.2f, e.a);
+
+    // Lane choice: every 0.5 s, not while changing; only on 2+ lanes our way
+    const float aKeep = std::min(aCmd, IdmBehind(e, FindInLane(e, P, N)));
+    if (lanes >= 2 && x.laneState == LANE_KEEP && now - x.brainLaneTick > 500 && e.v > 4.0f && x.brainLineOk) {
+        x.brainLaneTick = now;
+        const float interval = std::max(cfgMinChangeInterval, prof.laneChangeInterval) * 1000.0f;
+        const float prepDist = std::max(cfgLanePrepareTime * e.v, 80.0f);
+        // only for a real turn there (going straight on at a T, "the rightmost exit" sent every car to the right lane)
+        const bool routeNeed = x.requiredSide != 0 && x.requiredDist < prepDist && x.turnSide == x.requiredSide &&
+            std::abs(x.turnDist - x.requiredDist) < 1.0f;
+        const int need = routeNeed ? (x.requiredSide < 0 ? 0 : lanes - 1) : -1;
+        const bool laneEnds = x.dropLanes > 0 && x.dropDist < prepDist && x.brainLane >= x.dropLanes;
+        const bool mandatory = (need >= 0 && need != x.brainLane) || laneEnds;
+        const bool nearJunction = x.distToJunctionAhead < 30.0f || x.turnDist < 30.0f;
+        if ((mandatory && now - x.lastLaneChange > 3000) || (now - x.lastLaneChange > interval && !nearJunction && !x.brainMustStop)) {
+            float bestGain = -1e9f;
+            int bestLane = -1;
+            const float bSafe = Lerp(2.0f, 4.0f, e.aggr) * (mandatory ? 1.5f : 1.0f);
+            for (int L : { x.brainLane - 1, x.brainLane + 1 }) {
+                if (L < 0 || L >= lanes) continue;
+                if (mandatory && need >= 0 && std::abs(L - need) >= std::abs(x.brainLane - need)) continue;
+                if (laneEnds && L >= x.dropLanes) continue;
+                if (!mandatory && need >= 0 && std::abs(L - need) > std::abs(x.brainLane - need)) continue; // away from the route's lane
+                if (!mandatory && L == x.brainLeftLane && now - x.brainLeftAt < cfgReturnBlock * 1000.0f) continue;
+                CVector2D lp[kPts];
+                float o2;
+                const int ln = SampleLane(x, veh, static_cast<float>(L), lp, o2);
+                if (ln < 3) continue;
+                const LaneNeighbours nb = FindInLane(e, lp, ln);
+                // safe: room ahead and behind, and the one behind needs no more than bSafe
+                if (nb.leadGap < 2.0f + 0.3f * e.v) continue;
+                float followerNew = 0.0f, followerOld = 0.0f;
+                if (nb.back) {
+                    if (nb.backGap < 2.5f + 0.4f * nb.back->speed) continue;
+                    followerNew = FollowerAccel(*nb.back, nb.backGap, e.v);
+                    if (followerNew < -bSafe) continue;
+                    followerOld = nb.back->brain ? nb.back->accel : 0.0f;
+                }
+                const float aNew = IdmBehind(e, nb);
+                float gain = aNew - aKeep + cfgPoliteness * std::min(followerNew - followerOld, 0.0f);
+                if (prof.keepRight > 0) gain += (L > x.brainLane ? 0.25f : -0.25f) * prof.keepRight;
+                else if (prof.keepRight < 0) gain += L < x.brainLane ? 0.2f : -0.2f;
+                if (mandatory) gain += 5.0f;
+                if (gain > bestGain) { bestGain = gain; bestLane = L; }
+            }
+            const float threshold = cfgChangeThreshold * Lerp(1.6f, 0.8f, e.aggr);
+            if (bestLane >= 0 && bestGain > threshold) {
+                // signal first, then go if it is still the choice (the next ticks)
+                if (x.pendingLane != bestLane) {
+                    x.pendingLane = bestLane;
+                    x.signalUntil = now + static_cast<unsigned int>(Lerp(1200.0f, 600.0f, e.aggr));
+                }
+                else if (now >= x.signalUntil) StartChange(x, x.brainLane, bestLane, laneGeo, e.v, mandatory);
+            }
+            else x.pendingLane = -1;
+        }
+        else x.pendingLane = -1;
+    }
+    // A change going wrong (the one behind in the new lane would need hard braking, or the gap ahead closed) in its first
+    // 40%: back to where it came from
+    if (x.laneState == LANE_CHANGING && x.laneAction != 5) {
+        const float progress = (now - x.changeStart) / (x.changeDuration * 1000.0f);
+        if (progress < (giveUpChange ? 0.6f : 0.4f)) {
+            CVector2D lp[kPts];
+            float o2;
+            const int ln = SampleLane(x, veh, static_cast<float>(x.changeTarget), lp, o2);
+            if (ln >= 3) {
+                const LaneNeighbours nb = FindInLane(e, lp, ln);
+                const bool bad = nb.leadGap < 1.0f + 0.15f * e.v ||
+                    (nb.back && nb.backGap < 1.5f + 0.2f * nb.back->speed && FollowerAccel(*nb.back, nb.backGap, e.v) < -Lerp(4.0f, 6.0f, e.aggr));
+                if (bad || giveUpChange) {
+                    const int back = x.changeOrigin;
+                    StartChange(x, x.changeTarget, back, laneGeo, e.v, false);
+                    x.laneAction = 5;
+                    statLaneChanges--;
+                    statLaneAborts++;
+                }
+            }
+        }
+    }
+    // indicators
+    const int sigLane = x.laneState == LANE_CHANGING ? x.changeTarget : x.pendingLane;
+    if (sigLane >= 0 && sigLane != x.brainLane) {
+        x.indicator = sigLane > x.brainLane ? 1 : -1;
+        x.indicatorUntil = now + 400;
+    }
+    else if (x.turnSide != 0 && x.turnDist < std::max(40.0f, e.v * 4.0f)) {
+        x.indicator = x.turnSide;
+        x.indicatorUntil = now + 400;
+    }
+
+    // Sideways nudge inside the lane (> 0: right), eased at 0.6 m/s
+    {
+        const float room = std::max(0.5f * LANE_WIDTH - e.halfW - 0.2f, 0.0f);
+        const float want = std::clamp(nudgeR - nudgeL, -room, room);
+        const float dt = CTimer::ms_fTimeStep / GAME_SPEED_TO_MPS;
+        x.brainNudge += std::clamp(want - x.brainNudge, -0.6f * dt, 0.6f * dt);
+        if (std::abs(want) > 0.05f) statNudge++;
+    }
+
+    // what the rest of the mod and AutoTest read
+    x.brainAccel = aCmd;
+    x.brainOn = true;
+    x.brainFrame = frameCounter;
+    x.valid = true;
+    x.desiredSpeed = e.vdes;
+    x.limiter = lim;
+    x.targetSpeed = std::max(e.v + aCmd, 0.0f);
+    x.obstacle = leader ? OBSTACLE_VEHICLE : OBSTACLE_NONE;
+    if (leader && !leader->veh) x.obstacle = OBSTACLE_PED;
+    x.gap = leader ? leaderGap : 1000.0f;
+    x.leaderSpeed = leaderV;
+    x.leaderVeh = leader ? leader->veh : nullptr;
+    x.lkMode = x.laneState == LANE_CHANGING ? 2 : 1;
+    const bool stopping = x.targetSpeed < 0.5f;
+    x.waitState = stopping ? (lim == LIMIT_LIGHT ? 1 : 2) : 0;
+    if (e.v < 0.5f) x.stillTime += CTimer::ms_fTimeStep / GAME_SPEED_TO_MPS;
+    else if (e.v > 1.0f) x.stillTime = 0.0f;
+    (void)yielding;
+    // the game: cruise 0 while held (with cruise > 0, pressed against a car for 1 s it reverses it), its stuck timers fresh
+    ap.m_nCruiseSpeed = static_cast<char>(std::clamp(std::ceil(x.targetSpeed * MPS_TO_CRUISE), 0.0f, 127.0f));
+    if (stopping) {
+        ap.m_nTimeToStartMission = now;
+        ap.m_nTimeSwitchedToRealPhysics = now;
+    }
+    // Stopped 30 s with no light to wait for: the old logic (bypass, crashout) gets it out, 10 s
+    if (x.stillTime > 30.0f && lim != LIMIT_LIGHT) {
+        x.brainOffUntil = now + 10000;
+        x.brainOn = false;
+        x.stillTime = 25.0f;
+        statOff++;
+    }
+}
+
+// FollowPathHook: the wheel and the pedals for the plan
+static bool Apply(CVehicle* veh, ExtendedData& x, float* steer, float* gas, float* brake, bool* handbrake) {
+    if (!x.brainOn || x.brainFrame + 1 < frameCounter || !Eligible(veh, x)) return false;
+    const float dt = std::max(CTimer::ms_fTimeStep / GAME_SPEED_TO_MPS, 0.001f);
+    const float vF = CVector::Dot(veh->m_vecMoveSpeed, veh->GetForward()) * GAME_SPEED_TO_MPS;
+    const float speed = veh->m_vecMoveSpeed.Magnitude() * GAME_SPEED_TO_MPS;
+
+    // The wheel: pure pursuit from the rear axle on the intent (and the nudge), with the yaw damping of the GA's driver.
+    // Sharp turns (under 25 m within the next 1.5 s): the game's wheel, on its own nodes (the pursuit's look-ahead cut
+    // them and swung wide out of them)
+    bool sharp = false;
+    if (x.brainLineOk && x.intentN >= 5) {
+        const int kMax = std::min(x.intentN - 3, static_cast<int>(std::max(12.0f, 1.5f * vF) / kDs) + 1);
+        for (int k = 2; k <= kMax && !sharp; k++) {
+            const CVector2D a = x.intent[k - 2], b = x.intent[k], c = x.intent[k + 2];
+            const float ab = (b - a).Magnitude(), bc = (c - b).Magnitude(), ac = (c - a).Magnitude();
+            if (ab > 1.0f && bc > 1.0f && std::abs(2.0f * CVector2D::Cross(b - a, c - b) / (ab * bc * ac)) > 1.0f / 25.0f) sharp = true;
+        }
+    }
+    if (sharp) statSharp++;
+    if (x.brainLineOk && x.intentN >= 3) {
+        CVector mn, mx;
+        GetEntityDimensions(veh, mn, mx);
+        const float L = GetWheelBase(veh, mn, mx);
+        const CVector2D fwd = veh->GetForward().To2D(), left(-fwd.y, fwd.x);
+        const CVector2D rear = veh->GetPosition().To2D() - fwd * (0.5f * L);
+        const float ld = std::clamp(3.0f + 0.55f * std::max(vF, 0.0f), 4.5f, 45.0f);
+        CVector2D dir;
+        const CVector2D aimLine = PointAt(x.intent, x.intentN, ld - 0.5f * L, &dir);
+        const CVector2D aim = aimLine + CVector2D(dir.y, -dir.x) * x.brainNudge;
+        const CVector2D rel = aim - rear;
+        const float dist = std::max(rel.Magnitude(), 1.0f);
+        const float alpha = std::atan2(CVector2D::Dot(rel, left), CVector2D::Dot(rel, fwd));
+        float wheel = std::atan2(2.0f * L * std::sin(alpha), dist);
+        if (vF > 5.0f) {
+            // the yaw past what the path asks for, taken off
+            CVector2D d1, d2;
+            PointAt(x.intent, x.intentN, 0.0f, &d1);
+            PointAt(x.intent, x.intentN, 6.0f, &d2);
+            const float kap = CVector2D::Cross(d1, d2) / 6.0f;
+            float yawEx = veh->m_vecTurnSpeed.z * GAME_SPEED_TO_MPS - vF * kap;
+            yawEx = yawEx > 0.0f ? std::max(yawEx - 0.05f, 0.0f) : std::min(yawEx + 0.05f, 0.0f);
+            wheel += 0.36f * (-yawEx * L / vF);
+        }
+        const float maxSteer = plugin::CallAndReturn<float, 0x427FE0, CVehicle*>(veh);
+        wheel = std::clamp(wheel, -maxSteer, maxSteer);
+        // reversing (the game's manoeuvres are not ours): its wheel
+        if (vF > -0.5f) {
+            const float tau = Lerp(0.0f, 0.06f, std::clamp((speed - 8.0f) / 20.0f, 0.0f, 1.0f));
+            *steer = x.lastSteerFrame + 1 >= frameCounter ? x.lastSteerOut + (wheel - x.lastSteerOut) * (dt / (tau + dt)) : wheel;
+        }
+    }
+
+    // The pedals: feedforward from the acceleration this car gives at full gas (learned) and the drag, an integral on the
+    // measured acceleration
+    const float aCmd = x.brainAccel;
+    if (vF < 0.4f && aCmd < 0.3f) {
+        *gas = 0.0f;
+        *brake = 1.0f;
+        x.pedalI = 0.0f;
+        statHold++;
+    }
+    else {
+        const float drag = 0.15f + 0.0006f * vF * vF;
+        const float err = aCmd - x.measAccel;
+        x.pedalI = std::clamp(x.pedalI + 0.08f * err * dt, -0.4f, 0.4f);
+        if (aCmd > -drag - 0.3f) {
+            const float g = (aCmd + drag) / std::max(x.aFull, 1.0f) + x.pedalI;
+            *gas = std::clamp(g, 0.0f, 1.0f);
+            *brake = 0.0f;
+            // full gas: what it really gives (traction control and the gearbox included)
+            if (*gas > 0.9f && x.tcCut < 0.05f && vF > 3.0f) x.aFull += (std::max(x.measAccel, 0.5f) / *gas - x.aFull) * std::min(0.5f * dt, 1.0f);
+        }
+        else {
+            const float bFull = std::clamp(GetModelLimits(veh).decel, 5.0f, 11.0f);
+            *gas = 0.0f;
+            *brake = std::clamp((-aCmd - drag) / bFull - x.pedalI, 0.05f, 1.0f);
+        }
+    }
+    *handbrake = false;
+    x.aidFlags = AID_PEDALS;
+    if (cfgAiAbs) ApplyAiAbs(veh, *brake);
+    ApplyDriverAids(veh, x, speed, *steer, gas, brake);
+    x.lastSteerOut = *steer;
+    x.lastSteerFrame = frameCounter;
+    x.dbgGas = *gas;
+    x.dbgBrake = *brake;
+    return true;
+}
+
+static std::string Stats() {
+    char buf[320];
+    snprintf(buf, sizeof(buf), "brain: lane changes %d (route %d, aborted %d), yields %d, emergency %d, deadlock flips %d, handed back %d",
+        statLaneChanges, statRouteChanges, statLaneAborts, statYields, statEmergency, statFlips, statOff);
+    return buf;
+}
+
+} // namespace Brain

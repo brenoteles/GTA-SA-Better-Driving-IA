@@ -1492,6 +1492,7 @@ void Update() {
                 Minutes(), drivingCollisions, drivingCollisions / std::max(Minutes(), 0.01f), spawnCollisions, oscillationCount,
                 laneChanges / std::max(aiKm, 0.01f), overtakeCount, overtakeDoneCount, overtakeAbortCount, boardDenied, boardGranted + boardDenied, offRouteCount, offRouteNoPlan, offRouteRejected,
                 offRouteNotJunction, rcTime[RC_HIGHWAY] > 1.0 ? rcSpeedSum[RC_HIGHWAY] / rcTime[RC_HIGHWAY] : 0.0);
+            if (Brain::enabled) out << "  [live] " << Brain::Stats() << "\n";
             if (!lastCause.empty()) out << "  [live] last collision " << lastCause << "\n";
             if (locations[locIndex].route) {
                 const Location& l = locations[locIndex];
@@ -1613,6 +1614,7 @@ void Update() {
             "drivers that made room for a signalling vehicle: %d, lane set by position after a junction: %d\n", prepareLaneCount,
             fastLaneCount, signalCancelCount, yieldCount, junctionLaneCount);
         out << Format("lane changes aborted by the side sensors: %d\n", sideAbortCount);
+        if (Brain::enabled) out << Brain::Stats() << "\n";
         out << Format("bikes held off a vehicle beside them: %d\n", bikeHoldCount);
         out << Format("spawned cars given the speed of the traffic behind them: %d\n", spawnSpeedMatchCount);
         out << Format("game lane set to the lane the car is really in: %d\n", laneSyncCount);

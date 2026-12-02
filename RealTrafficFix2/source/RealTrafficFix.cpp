@@ -394,6 +394,21 @@ public:
     unsigned char pathLanes[MAX_LOOKAHEAD_NODES];    // lanes in the travel direction
     int limitingNode = -1;
 
+    // Brain.h (the traffic AI redone): its plan, published for the others
+    bool brainOn = false;             // driven by the brain this frame
+    unsigned int brainFrame = 0;
+    float brainAccel = 0.0f;          // m/s2 it plans now
+    int brainLane = -1;               // the lane it keeps (0 = leftmost of its direction)
+    unsigned int brainLaneOffSince = 0, brainLaneTick = 0, brainLeftAt = 0, brainOffUntil = 0;
+    int brainLeftLane = -1;           // the lane it last left (not back into it for a while)
+    bool brainMustStop = false;       // a red light (or a yellow it stops for) ahead
+    bool brainLineOk = false;         // its intent is the road's lane (else straight on, the game steering)
+    float brainNudge = 0.0f;          // m right of the lane centre, away from a car too close beside
+    CVector2D intent[48];             // the path it will drive, every 3 m from where it is
+    int intentN = 0;
+    float pedalI = 0.0f;              // pedal integral (m/s2 of error)
+    float aFull = 4.0f;               // m/s2 at full gas (learned while driving)
+
     ExtendedData(CVehicle*) {}
 };
 static VehicleExtendedData<ExtendedData> vehExData;
@@ -4231,6 +4246,8 @@ static void ApplyDriverAids(CVehicle* veh, ExtendedData& xdata, float speed, flo
     }
 }
 
+#include "Brain.h"
+
 static void FollowPathHook(CVehicle* veh, float* steer, float* gas, float* brake, bool* handbrake) {
     WdStage("FollowPathHook (game AI)", CPools::ms_pVehiclePool->GetIndex(veh));
     CVehicle* prev = followPathVehicle;
@@ -4260,6 +4277,7 @@ static void FollowPathHook(CVehicle* veh, float* steer, float* gas, float* brake
     else if (xdata.prevFwdFrame != frameCounter) xdata.measAccel = 0.0f;
     xdata.prevFwdSpeed = fwdSpeed;
     xdata.prevFwdFrame = frameCounter;
+    if (Brain::Apply(veh, xdata, steer, gas, brake, handbrake)) return;
 
     // Crashout: going for it, whatever is ahead (after any backing out)
     if (CTimer::m_snTimeInMilliseconds < xdata.crashoutUntil && veh->m_autoPilot.m_nTempAction != TEMPACT_REVERSE_LEFT &&
@@ -4965,6 +4983,15 @@ public:
         ReadIniBool(ini, "SteerRateLimit", cfgSteerRateLimit);
         ReadIniBool(ini, "LaneKeep", cfgLaneKeep);
         ReadIniBool(ini, "KinematicSteer", cfgKinematicSteer);
+        ReadIniBool(ini, "Brain", Brain::enabled);
+        ReadIniFloat(ini, "BrainPoliteness", Brain::cfgPoliteness);
+        ReadIniFloat(ini, "BrainChangeThreshold", Brain::cfgChangeThreshold);
+        ReadIniFloat(ini, "BrainMinChangeInterval", Brain::cfgMinChangeInterval);
+        ReadIniFloat(ini, "BrainReturnBlock", Brain::cfgReturnBlock);
+        ReadIniFloat(ini, "BrainHeadwayCalm", Brain::cfgHeadwayCalm);
+        ReadIniFloat(ini, "BrainHeadwayAggressive", Brain::cfgHeadwayAggressive);
+        ReadIniFloat(ini, "BrainCornerUse", Brain::cfgCornerUse);
+        ReadIniFloat(ini, "BrainSideClearance", Brain::cfgSideClearance);
         ReadIniBool(ini, "NeuralDriver", cfgNeuralDriver);
         ReadIniFloat(ini, "NeuralResidual", NeuralDriver::residual);
         ReadIniFloat(ini, "NeuralPedal", NeuralDriver::pedalResidual);
@@ -5277,6 +5304,8 @@ public:
             debugVehiclesProcessed = 0;
             debugRacers = 0;
             routesThisFrame = 0;
+            WdStage("Brain::BuildWorld");
+            if (Brain::enabled) Brain::BuildWorld();
             for (int i = 0; i < CPools::ms_pVehiclePool->m_nSize; i++) {
                 if (CVehicle* vehicle = CPools::ms_pVehiclePool->GetAt(i)) {
                     WdStage("ProcessVehicle", i);
@@ -5342,7 +5371,7 @@ public:
                 bool first = xdata.lastNextLink == 0xFFFF;
                 xdata.lastNextLink = nextLink;
                 xdata.newLinkTime = CTimer::m_snTimeInMilliseconds;
-                if (!first && cfgLaneDiscipline && subClass != VEHICLE_BIKE && subClass != VEHICLE_BMX && !(vehicle->m_autoPilot.m_nCarCtrlFlags & 0x18)) OnNewSegment(vehicle, xdata);
+                if (!first && !xdata.brainOn && cfgLaneDiscipline && subClass != VEHICLE_BIKE && subClass != VEHICLE_BMX && !(vehicle->m_autoPilot.m_nCarCtrlFlags & 0x18)) OnNewSegment(vehicle, xdata);
             }
         }
         xdata.lastProcessed = CTimer::m_snTimeInMilliseconds;
@@ -5556,7 +5585,22 @@ public:
 
         // Chasing/ramming/blocking someone: that's the game's mission logic, leave it alone. Before anything else: setting
         // the cruise speed of a stopped police car in a block mission made it reverse into walls over and over
-        if (ap.m_pTargetCar) { xdata.accelLimit = 0.0f; return; }
+        if (ap.m_pTargetCar) { xdata.accelLimit = 0.0f; xdata.brainOn = false; return; }
+
+        // The brain (Brain.h) drives it: speed, lanes, wheel and pedals
+        if (Brain::Eligible(vehicle, xdata)) {
+            // the game's style decides whether the lights are seen at all (style 2 ran every red: its stop line never read)
+            ap.m_nCarDrivingStyle = prof.runRedLights || CTimer::m_snTimeInMilliseconds < xdata.ignoreLightsUntil ?
+                DRIVINGSTYLE_AVOID_CARS : DRIVINGSTYLE_STOP_FOR_CARS;
+            if (sensorTick || !xdata.brainOn) refreshRoute(speedNow);
+            xdata.accelLimit = 0.0f;
+            Brain::Plan(vehicle, xdata, desired, accel, curveDecel, grip);
+            if (xdata.brainOn) {
+                if (cfgTestMode) debugVehiclesProcessed++;
+                return;
+            }
+        }
+        else xdata.brainOn = false;
 
         // Is valid driving
         bool moving = (vehicle->m_fMovingSpeed * (CTimer::ms_fTimeStep * MAGIC)) > 0.01f &&
