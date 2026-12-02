@@ -4248,6 +4248,16 @@ static void ApplyDriverAids(CVehicle* veh, ExtendedData& xdata, float speed, flo
 
 #include "Brain.h"
 
+// CCarCtrl::SteerAICarWithPhysics, from every vehicle class's ProcessControl: the brain's cars lose the game's own
+// manoeuvres first (Brain::BeforeSteer)
+// (one per call site: each calls what was there before, the game's function or another mod's hook of it)
+static uintptr_t steerNext[4] = { 0x437C20, 0x437C20, 0x437C20, 0x437C20 };
+template <int k> static void __cdecl SteerAICarHookAt(CVehicle* veh) {
+    ExtendedData& xdata = vehExData.Get(veh);
+    if (Brain::enabled && xdata.brainOn && xdata.brainFrame == frameCounter) { Brain::BeforeSteer(veh); Brain::statSteerHook++; }
+    reinterpret_cast<void(__cdecl*)(CVehicle*)>(steerNext[k])(veh);
+}
+
 static void FollowPathHook(CVehicle* veh, float* steer, float* gas, float* brake, bool* handbrake) {
     WdStage("FollowPathHook (game AI)", CPools::ms_pVehiclePool->GetIndex(veh));
     CVehicle* prev = followPathVehicle;
@@ -5144,6 +5154,26 @@ public:
 
         if (cfgReplaceGameCurveBraking || cfgRacingLine || cfgABS || cfgTractionControl || cfgStabilityControl) {
             patch::RedirectCall(0x4374D8, FollowPathHook, true);
+            // SteerAICarWithPhysics' call sites (automobile, bike, two more classes), each checked first
+            if (Brain::enabled) {
+                // A call another mod already took (the automobile's was) is chained: ours first, then its function
+                static constexpr uintptr_t sites[4] = { 0x6B52A8u, 0x6BCD81u, 0x6C1C61u, 0x6F197Fu };
+                static constexpr void(__cdecl* hooks[4])(CVehicle*) = { SteerAICarHookAt<0>, SteerAICarHookAt<1>, SteerAICarHookAt<2>, SteerAICarHookAt<3> };
+                int hooked = 0;
+                for (int k = 0; k < 4; k++) {
+                    const uintptr_t site = sites[k];
+                    if (*reinterpret_cast<unsigned char*>(site) != 0xE8) {
+                        lg << "Brain: call site 0x" << std::hex << site << std::dec << " is no longer a call: not hooked" << std::endl;
+                        continue;
+                    }
+                    steerNext[k] = site + 5 + *reinterpret_cast<int*>(site + 1);
+                    if (steerNext[k] != 0x437C20)
+                        lg << "Brain: call site 0x" << std::hex << site << " already goes to 0x" << steerNext[k] << std::dec << " (another mod): chained" << std::endl;
+                    patch::RedirectCall(site, hooks[k], true);
+                    hooked++;
+                }
+                lg << "Brain: SteerAICarWithPhysics hooked at " << hooked << " of 4 call sites\n";
+            }
         }
         if (cfgNoRandomLaneChanges) {
             // jne -> jmp over the random lane change (the counter / dice), the lane is then only clamped to the road's lanes

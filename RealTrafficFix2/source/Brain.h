@@ -36,7 +36,8 @@ static constexpr int kSamples = 21;      // 0..5 s
 
 // stats (AutoTest's live line and summary)
 static int statPlans = 0, statYields = 0, statLaneChanges = 0, statLaneAborts = 0, statRouteChanges = 0, statFlips = 0,
-    statOff = 0, statEmergency = 0, statNudge = 0, statHold = 0, statSharp = 0;
+    statOff = 0, statEmergency = 0, statNudge = 0, statHold = 0, statSharp = 0,
+    statGameTempActions = 0, statTurnarounds = 0, statSteerHook = 0;
 
 struct Agent {
     CVehicle* veh = nullptr;
@@ -324,7 +325,33 @@ static bool Eligible(CVehicle* veh, ExtendedData& x) {
     const char ta = veh->m_autoPilot.m_nTempAction;
     if (ta == TEMPACT_REVERSE || ta == TEMPACT_REVERSE_LEFT || ta == TEMPACT_REVERSE_RIGHT) return false;
     if (veh->bSirenOrAlarm && veh->m_nModelIndex != MODEL_MRWHOOP) return false;
+    // only cruising (the traffic, the test's trip car): police, fleeing, chasing and the rest stay the game's
+    if (veh->m_autoPilot.m_nCarMission != MISSION_CRUISE) return false;
     return true;
+}
+
+// Right before the game steers a car the brain drives this frame (CCarCtrl::SteerAICarWithPhysics, 0x437C20, called by
+// each vehicle class's ProcessControl right after CCarAI::UpdateCarAI). Found with REA in gta_sa.exe 1.0 US:
+//  - UpdateCarAI (0x41DA30) puts its own manoeuvres in m_nTempAction: reverse (3) for 0.8 s when pressed against
+//    something (0x41DDEE, 0x41E775), and its stuck timers (0x41FB04..) more of them; SteerAICarWithPhysics runs the
+//    manoeuvre instead of the car's mission (its switch on m_nTempAction at 0x437DCD), so they overrode the brain;
+//  - bit 1 of CAutoPilot+0x4C (0x437D68): a 2 s manoeuvre (0x16) and the current and next nodes swapped, a U-turn;
+//  - after the mission, the pedals and the wheel are written straight to the vehicle (0x438282..: brake +0x4A0, wheel
+//    +0x494, gas +0x49C, handbrake bit 0x20 of +0x428): nothing smooths or changes what FollowPathHook gives.
+// The game's own manoeuvres and U-turns are cancelled for the brain's cars; the mod's (crash recovery, crashout) set
+// theirs before the brain plans, and then it is not driving the car
+static void BeforeSteer(CVehicle* veh) {
+    CAutoPilot& ap = veh->m_autoPilot;
+    if (ap.m_nTempAction != 0) {
+        ap.m_nTempAction = 0;
+        ap.m_nTempActionTime = 0;
+        statGameTempActions++;
+    }
+    unsigned char& flags = *(reinterpret_cast<unsigned char*>(&ap) + 0x4C);
+    if (flags & 2) {
+        flags &= ~2;
+        statTurnarounds++;
+    }
 }
 
 static void StartChange(ExtendedData& x, int from, int to, float fromF, float v, bool route) {
@@ -794,8 +821,9 @@ static bool Apply(CVehicle* veh, ExtendedData& x, float* steer, float* gas, floa
 
 static std::string Stats() {
     char buf[320];
-    snprintf(buf, sizeof(buf), "brain: lane changes %d (route %d, aborted %d), yields %d, emergency %d, deadlock flips %d, handed back %d",
-        statLaneChanges, statRouteChanges, statLaneAborts, statYields, statEmergency, statFlips, statOff);
+    snprintf(buf, sizeof(buf), "brain: lane changes %d (route %d, aborted %d), yields %d, emergency %d, deadlock flips %d, handed back %d, "
+        "steer hook %d, game manoeuvres cancelled %d, U-turns cancelled %d",
+        statLaneChanges, statRouteChanges, statLaneAborts, statYields, statEmergency, statFlips, statOff, statSteerHook, statGameTempActions, statTurnarounds);
     return buf;
 }
 
