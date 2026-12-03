@@ -99,7 +99,7 @@ static const Scenario scenarios[] = {
     { "parado", "Carro parado na faixa (Av. A)", 980.0f, -2156.0f, 45, scParked, (int)std::size(scParked) },
     { "fila", "Fila no semaforo (Av. A x Rua 1100)", 1180.0f, -2144.0f, 55, scQueue, (int)std::size(scQueue) },
     { "ziper", "Obras na rodovia: 3 -> 2 faixas (ziper)", 950.0f, -2850.0f, 50, scZipper, (int)std::size(scZipper) },
-    { "rampa", "Entrada leste na rodovia (faixa de aceleracao)", 2680.0f, -2600.0f, 40, scRamp, (int)std::size(scRamp) },
+    { "rampa", "Entrada leste na rodovia (faixa de aceleracao)", 2680.0f, -2600.0f, 50, scRamp, (int)std::size(scRamp) },
 };
 static constexpr int NUM_SCENARIOS = (int)std::size(scenarios);
 static const int scModels[] = { 426, 405, 400, 445, 410, 421, 439, 466, 492, 540, 547, 551, 560, 579, 402, 415, 413, 482 };
