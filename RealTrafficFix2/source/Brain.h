@@ -254,6 +254,62 @@ static bool IsBlocker(const Agent& o) {
     return !o.veh->m_pDriver || (o.brain && o.stillTime > 10.0f && !o.mustStop);
 }
 
+// Sensors: the cars round it by their bodies where they are now (not by their paths, which can be wrong: a lane that
+// ends, a car swinging wide, a change made late), in 8 zones of its own frame. Ahead / behind: in line with it (less than
+// 0.3 m apart sideways); beside: one lane over at most. gap: metres between the bodies (along for the front and rear
+// zones, across for the sides); closing: m/s they get closer (> 0)
+enum Zone { Z_FRONT, Z_FRONT_LEFT, Z_LEFT, Z_REAR_LEFT, Z_REAR, Z_REAR_RIGHT, Z_RIGHT, Z_FRONT_RIGHT, Z_COUNT };
+struct Sense { const Agent* car = nullptr; float gap = 1000.0f, closing = 0.0f; };
+struct Surround { Sense z[Z_COUNT]; };
+static int statSensorVeto = 0, statSensorAbort = 0;
+static Surround Sensors(const Agent& me) {
+    Surround s;
+    const CVector2D meVel = me.fwd * me.speed;
+    for (const Agent& o : world) {
+        if (o.veh == me.veh || !o.veh || std::abs(o.z - me.z) > 4.0f) continue;
+        const CVector2D rel = o.pos - me.pos;
+        if (rel.MagnitudeSqr() > 60.0f * 60.0f) continue;
+        const float along = CVector2D::Dot(rel, me.fwd), across = CVector2D::Cross(me.fwd, rel); // across > 0: on the left
+        const float c = std::abs(CVector2D::Dot(o.fwd, me.fwd)), sn = std::sqrt(std::max(1.0f - c * c, 0.0f));
+        const float extAlong = o.halfL * c + o.halfW * sn, extAcross = o.halfL * sn + o.halfW * c;
+        const float front = along - extAlong - me.halfL, rear = -along - extAlong - me.halfL;
+        const float side = std::abs(across) - extAcross - me.halfW;
+        if (side > LANE_WIDTH) continue;
+        const CVector2D vrel = o.fwd * o.speed - meVel;
+        const bool left = across > 0.0f, inLine = side < 0.3f;
+        if (!inLine && CVector2D::Dot(o.fwd, me.fwd) < 0.3f) continue; // (beside: only those going our way, not the other carriageway)
+        int z;
+        float gap, closing;
+        if (front > 0.0f) {
+            z = inLine ? Z_FRONT : (left ? Z_FRONT_LEFT : Z_FRONT_RIGHT);
+            gap = front;
+            closing = -CVector2D::Dot(vrel, me.fwd);
+        }
+        else if (rear > 0.0f) {
+            z = inLine ? Z_REAR : (left ? Z_REAR_LEFT : Z_REAR_RIGHT);
+            gap = rear;
+            closing = CVector2D::Dot(vrel, me.fwd);
+        }
+        else {
+            z = inLine ? Z_FRONT : (left ? Z_LEFT : Z_RIGHT); // (overlapping in line: touching, in front)
+            gap = inLine ? 0.0f : side;
+            closing = (left ? -1.0f : 1.0f) * CVector2D::Cross(me.fwd, vrel);
+        }
+        if (gap < s.z[z].gap) s.z[z] = { &o, gap, closing };
+    }
+    return s;
+}
+// A side free to move into: nobody beside, the one coming up behind on that side more than 2 s off (and 3 m), room ahead
+static bool SideFree(const Surround& s, bool left, float v, const char** why) {
+    const Sense& beside = s.z[left ? Z_LEFT : Z_RIGHT];
+    const Sense& back = s.z[left ? Z_REAR_LEFT : Z_REAR_RIGHT];
+    const Sense& ahead = s.z[left ? Z_FRONT_LEFT : Z_FRONT_RIGHT];
+    if (beside.car) { *why = "beside"; return false; }
+    if (back.car && back.gap < 3.0f + std::max(back.closing, 0.0f) * 2.0f) { *why = "coming up behind"; return false; }
+    if (ahead.car && ahead.gap < 2.0f + std::max(ahead.closing, 0.0f) * 1.0f + 0.1f * v) { *why = "ahead"; return false; }
+    return true;
+}
+
 static float IdmBehind(const EgoCtx& e, const LaneNeighbours& ln) {
     if (!ln.lead) return Idm(e.v, e.v, 1000.0f, e.a, e.b, e.T, e.s0, e.vdes);
     float vl = ln.leadV;
@@ -696,13 +752,23 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
     if (emergency && aCmd > -e.bMax * 0.6f && e.v > 2.0f) { aCmd = std::min(aCmd, -e.bMax * 0.6f); lim = LIMIT_YIELD; statEmergency++; }
     aCmd = std::clamp(aCmd, -e.bMax * 1.2f, e.a);
 
+    // Its sensors (who is beside, behind and ahead of it, by the bodies): the last word on moving sideways
+    const Surround sur = Sensors(me);
+    // Its lane ends ahead and it isn't out of it yet: the end of the lane is something standing in the way (it stops
+    // there if no gap comes; it drove up to the end at 77 km/h and swerved into the car beside it)
+    if (x.brainMustMerge && x.laneState == LANE_KEEP && x.dropDist < 400.0f) {
+        const float gap = x.dropDist - e.halfL - 2.0f;
+        const float aE = Idm(e.v, 0.0f, std::max(gap, 0.1f), e.a, e.b, e.T, 1.0f, e.vdes);
+        if (aE < aCmd) { aCmd = aE; lim = LIMIT_YIELD; }
+    }
+
     // Lane choice: every 0.5 s, not while changing; only on 2+ lanes our way
     const LaneNeighbours keepNb = FindInLane(e, P, N);
     const float aKeep = std::min(aCmd, IdmBehind(e, keepNb));
     // stuck behind a car standing in the lane for good: out of it at any speed, junction near or not (stopped behind a
     // parked car, the change was never looked at again: under 4 m/s)
     const bool blocked = keepNb.lead && keepNb.leadGap < 40.0f && IsBlocker(*keepNb.lead);
-    if (lanes >= 2 && x.laneState == LANE_KEEP && now - x.brainLaneTick > 500 && (e.v > 4.0f || blocked) && x.brainLineOk) {
+    if (lanes >= 2 && x.laneState == LANE_KEEP && now - x.brainLaneTick > 500 && (e.v > 4.0f || blocked || x.brainMustMerge) && x.brainLineOk) {
         x.brainLaneTick = now;
         const float interval = std::max(cfgMinChangeInterval, prof.laneChangeInterval) * 1000.0f;
         const float prepDist = std::max(cfgLanePrepareTime * e.v, 80.0f);
@@ -728,6 +794,9 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
                 if (!mandatory && need >= 0 && std::abs(L - need) > std::abs(x.brainLane - need)) continue; // away from the route's lane
                 // (not when stuck behind a car standing there: a change given up counted as leaving that lane, 12 s more)
                 if (!mandatory && !blocked && L == x.brainLeftLane && now - x.brainLeftAt < cfgReturnBlock * 1000.0f) continue;
+                // the sensors on that side first: nobody beside, nobody coming up fast behind, room ahead
+                const char* sensorWhy = "";
+                if (!SideFree(sur, L < x.brainLane, e.v, &sensorWhy)) { why += Format("sensor: %s", sensorWhy); statSensorVeto++; continue; }
                 CVector2D lp[kPts];
                 float o2;
                 const int ln = SampleLane(x, veh, static_cast<float>(L), lp, o2);
@@ -765,14 +834,34 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
                     x.pendingLane = bestLane;
                     x.signalUntil = now + static_cast<unsigned int>(Lerp(1200.0f, 600.0f, e.aggr));
                 }
-                else if (now >= x.signalUntil) StartChange(x, x.brainLane, bestLane, laneGeo, e.v, mandatory);
+                else if (now >= x.signalUntil) {
+                    // (the sensors again at the moment it goes: things change while it signals)
+                    const char* sensorWhy = "";
+                    if (SideFree(sur, bestLane < x.brainLane, e.v, &sensorWhy)) StartChange(x, x.brainLane, bestLane, laneGeo, e.v, mandatory);
+                    else statSensorVeto++;
+                }
             }
             else x.pendingLane = -1;
         }
         else x.pendingLane = -1;
     }
     // A change going wrong (the one behind in the new lane would need hard braking, or the gap ahead closed) in its first
-    // 40%: back to where it came from
+    // 40%: back to where it came from. And by the sensors, in its first 70%: someone came up beside on that side (less than
+    // 0.6 m off), or will be there within a second from behind
+    if (x.laneState == LANE_CHANGING && x.laneAction != 5) {
+        const float progress = (now - x.changeStart) / (x.changeDuration * 1000.0f);
+        const bool toLeft = x.changeTarget < x.changeOrigin;
+        const Sense& beside = sur.z[toLeft ? Z_LEFT : Z_RIGHT];
+        const Sense& back = sur.z[toLeft ? Z_REAR_LEFT : Z_REAR_RIGHT];
+        if (progress < 0.7f && ((beside.car && beside.gap < 0.6f) ||
+                                (back.car && back.closing > 0.5f && back.gap / back.closing < 1.0f))) {
+            StartChange(x, x.changeTarget, x.changeOrigin, laneGeo, e.v, false);
+            x.laneAction = 5;
+            statLaneChanges--;
+            statLaneAborts++;
+            statSensorAbort++;
+        }
+    }
     if (x.laneState == LANE_CHANGING && x.laneAction != 5) {
         const float progress = (now - x.changeStart) / (x.changeDuration * 1000.0f);
         if (progress < (giveUpChange ? 0.6f : 0.4f)) {
@@ -809,7 +898,10 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
     // Sideways nudge inside the lane (> 0: right), eased at 0.6 m/s
     {
         const float room = std::max(0.5f * LANE_WIDTH - e.halfW - 0.2f, 0.0f);
-        const float want = std::clamp(nudgeR - nudgeL, -room, room);
+        float want = std::clamp(nudgeR - nudgeL, -room, room);
+        // never towards a side the sensors find taken (under 1 m)
+        if (sur.z[Z_LEFT].car && sur.z[Z_LEFT].gap < 1.0f) want = std::max(want, 0.0f);
+        if (sur.z[Z_RIGHT].car && sur.z[Z_RIGHT].gap < 1.0f) want = std::min(want, 0.0f);
         const float dt = CTimer::ms_fTimeStep / GAME_SPEED_TO_MPS;
         x.brainNudge += std::clamp(want - x.brainNudge, -0.6f * dt, 0.6f * dt);
         if (std::abs(want) > 0.05f) statNudge++;
@@ -940,10 +1032,10 @@ static bool Apply(CVehicle* veh, ExtendedData& x, float* steer, float* gas, floa
 }
 
 static std::string Stats() {
-    char buf[320];
+    char buf[480];
     snprintf(buf, sizeof(buf), "brain: lane changes %d (route %d, aborted %d), yields %d, emergency %d, deadlock flips %d, handed back %d, "
-        "steer hook %d, game manoeuvres cancelled %d, U-turns cancelled %d",
-        statLaneChanges, statRouteChanges, statLaneAborts, statYields, statEmergency, statFlips, statOff, statSteerHook, statGameTempActions, statTurnarounds);
+        "steer hook %d, game manoeuvres cancelled %d, U-turns cancelled %d, sensor vetoes %d, sensor aborts %d",
+        statLaneChanges, statRouteChanges, statLaneAborts, statYields, statEmergency, statFlips, statOff, statSteerHook, statGameTempActions, statTurnarounds, statSensorVeto, statSensorAbort);
     return buf;
 }
 
