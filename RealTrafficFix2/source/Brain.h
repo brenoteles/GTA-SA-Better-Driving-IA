@@ -198,7 +198,9 @@ static int SampleLane(const ExtendedData& x, CVehicle* veh, float laneF, CVector
     BuildLaneLine(x, laneF, line);
     if (line.n < 3) return 0;
     float s0, right;
-    ProjectOnLine(line, veh->GetPosition().To2D(), s0, right);
+    CVector2D fwd = veh->GetForward().To2D();
+    fwd = fwd * (1.0f / std::max(fwd.Magnitude(), 0.01f));
+    ProjectOnLine(line, veh->GetPosition().To2D(), s0, right, &fwd);
     offsetOut = right;
     const float end = line.cum[line.n - 1];
     int n = 0;
@@ -406,13 +408,16 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
     const int n0 = SampleLane(x, veh, 0.0f, tmp, off0);
     const float laneGeo = n0 >= 3 ? off0 / LANE_WIDTH : static_cast<float>(ap.m_nNextLane);
     const int laneNow = std::clamp(static_cast<int>(std::floor(laneGeo + 0.5f)), 0, lanes - 1);
+    if (!x.brainOn) x.brainSince = now;
     if (x.brainLane < 0 || !x.brainOn) x.brainLane = laneNow;
     if (x.laneState != LANE_CHANGING) {
         x.brainLane = std::clamp(x.brainLane, 0, lanes - 1);
-        // the junction put it in another lane than it thinks (off by most of a lane for 1 s): that one
+        // the junction put it in another lane than it thinks (off by most of a lane for 1 s): that one. In its first 2 s
+        // right away (just created, its road data came a frame or two later: it took the game's lane 0 and threw the car
+        // across at 0.9 g)
         if (std::abs(laneGeo - x.brainLane) > 0.7f) {
             if (!x.brainLaneOffSince) x.brainLaneOffSince = now;
-            else if (now - x.brainLaneOffSince > 1000) { x.brainLane = laneNow; x.brainLaneOffSince = 0; }
+            if (now - x.brainLaneOffSince > 1000 || now - x.brainSince < 2000) { x.brainLane = laneNow; x.brainLaneOffSince = 0; }
         }
         else x.brainLaneOffSince = 0;
         if (x.laneState != LANE_KEEP) x.laneState = LANE_KEEP;
@@ -479,6 +484,19 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
     // into the queue on the road it turned into)
     const float latNow = std::abs(veh->m_vecTurnSpeed.z * GAME_SPEED_TO_MPS) * e.v;
     if (latNow > Lerp(0.4f, 0.6f, e.aggr) * GRAVITY && aCmd > 0.0f) { aCmd = 0.0f; lim = LIMIT_HEADING; }
+    // Turning much harder than it planned for (0.8 g, above 8 m/s): its path then, in the log (the first 40)
+    {
+        static int dumps = 0;
+        static std::unordered_map<CVehicle*, unsigned int> dumpedAt;
+        if (latNow > 0.8f * GRAVITY && e.v > 8.0f && dumps < 40 && now - dumpedAt[veh] > 5000) {
+            dumpedAt[veh] = now;
+            dumps++;
+            lg << Format("Brain hard turn: veh %d at (%.1f, %.1f) %.1f m/s, lateral %.1f m/s2, allowed %.1f, route curve %.1f, lane %d/%d, intent:",
+                CPools::GetVehicleRef(veh), me.pos.x, me.pos.y, e.v, latNow, vAllowed, x.curveSpeed, x.brainLane, lanes);
+            for (int k = 0; k < std::min(N, 16); k++) lg << Format(" (%.1f,%.1f)", P[k].x, P[k].y);
+            lg << "\n";
+        }
+    }
 
     // Red light (or a yellow it can stop for): a car standing at the stop line
     x.brainMustStop = false;
@@ -626,8 +644,10 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
             float bestGain = -1e9f;
             int bestLane = -1;
             const float bSafe = Lerp(2.0f, 4.0f, e.aggr) * (mandatory ? 1.5f : 1.0f);
+            std::string why; // (blocked: logged)
             for (int L : { x.brainLane - 1, x.brainLane + 1 }) {
                 if (L < 0 || L >= lanes) continue;
+                why += Format(" L%d:", L);
                 if (mandatory && need >= 0 && std::abs(L - need) >= std::abs(x.brainLane - need)) continue;
                 if (laneEnds && L >= x.dropLanes) continue;
                 if (!mandatory && need >= 0 && std::abs(L - need) > std::abs(x.brainLane - need)) continue; // away from the route's lane
@@ -638,12 +658,12 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
                 if (ln < 3) continue;
                 const LaneNeighbours nb = FindInLane(e, lp, ln);
                 // safe: room ahead and behind, and the one behind needs no more than bSafe
-                if (nb.leadGap < 2.0f + 0.3f * e.v) continue;
+                if (nb.leadGap < 2.0f + 0.3f * e.v) { why += Format("lead %.1f", nb.leadGap); continue; }
                 float followerNew = 0.0f, followerOld = 0.0f;
                 if (nb.back) {
-                    if (nb.backGap < 2.5f + 0.4f * nb.back->speed) continue;
+                    if (nb.backGap < 2.5f + 0.4f * nb.back->speed) { why += Format("back %.1f", nb.backGap); continue; }
                     followerNew = FollowerAccel(*nb.back, nb.backGap, e.v);
-                    if (followerNew < -bSafe) continue;
+                    if (followerNew < -bSafe) { why += Format("follower %.1f", followerNew); continue; }
                     followerOld = nb.back->brain ? nb.back->accel : 0.0f;
                 }
                 const float aNew = IdmBehind(e, nb);
@@ -651,7 +671,16 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
                 if (prof.keepRight > 0) gain += (L > x.brainLane ? 0.25f : -0.25f) * prof.keepRight;
                 else if (prof.keepRight < 0) gain += L < x.brainLane ? 0.2f : -0.2f;
                 if (mandatory) gain += 5.0f;
+                why += Format("gain %.2f", gain);
                 if (gain > bestGain) { bestGain = gain; bestLane = L; }
+            }
+            if (blocked) {
+                static int blockedLogs = 0;
+                if (blockedLogs < 80 && now - x.brainLaneTick < 600 && (now / 500) % 4 == 0) {
+                    blockedLogs++;
+                    lg << Format("Brain blocked: veh %d v %.1f gap %.1f aCmd %.2f lane %d/%d%s\n", CPools::GetVehicleRef(veh), e.v,
+                        keepNb.leadGap, aCmd, x.brainLane, lanes, why.c_str());
+                }
             }
             const float threshold = cfgChangeThreshold * Lerp(1.6f, 0.8f, e.aggr);
             if (bestLane >= 0 && bestGain > threshold) {
@@ -679,6 +708,8 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
                 const bool bad = nb.leadGap < 1.0f + 0.15f * e.v ||
                     (nb.back && nb.backGap < 1.5f + 0.2f * nb.back->speed && FollowerAccel(*nb.back, nb.backGap, e.v) < -Lerp(4.0f, 6.0f, e.aggr));
                 if (bad || giveUpChange) {
+                    if (blocked || e.v < 3.0f) lg << Format("Brain change aborted: veh %d v %.1f %s lead %.1f back %.1f\n", CPools::GetVehicleRef(veh),
+                        e.v, giveUpChange ? "gave up (beside)" : "bad", nb.leadGap, nb.backGap);
                     const int back = x.changeOrigin;
                     StartChange(x, x.changeTarget, back, laneGeo, e.v, false);
                     x.laneAction = 5;

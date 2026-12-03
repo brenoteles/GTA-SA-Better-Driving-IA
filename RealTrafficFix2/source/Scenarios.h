@@ -162,6 +162,7 @@ static bool ScPlace(const ScCar& c, CVector& pos, CVector2D& dir) {
 }
 
 static void ScSpawn(ScRunCar& rc, const ScCar& c, int index) {
+    WdStage("suite: spawn", index);
     // Its model, or the next one of the list that is loaded, and the spare driver's (created with a model not loaded, the
     // game closed without a word): else tried again next frame
     const int n = (int)std::size(scModels);
@@ -214,6 +215,7 @@ static void ScSpawn(ScRunCar& rc, const ScCar& c, int index) {
 }
 
 static void ScRemove(ScRunCar& rc) {
+    WdStage("suite: remove");
     if (rc.veh && CPools::GetVehicle(rc.handle) == rc.veh) {
         if (rc.driver >= 0 && CPools::GetPed(rc.driver)) Command<COMMAND_DELETE_CHAR>(rc.driver);
         Command<COMMAND_DELETE_CAR>(rc.handle);
@@ -224,6 +226,7 @@ static void ScRemove(ScRunCar& rc) {
 
 // Everything that isn't the scenario's within 400 m of it
 static void ScClear(const Scenario& s) {
+    WdStage("suite: clear");
     for (int i = 0; i < CPools::ms_pVehiclePool->m_nSize; i++) {
         CVehicle* v = CPools::ms_pVehiclePool->GetAt(i);
         if (!v || (v->GetPosition().To2D() - CVector2D(s.cx, s.cy)).Magnitude() > 400.0f) continue;
@@ -308,6 +311,7 @@ static bool UpdateSuite(CPlayerPed* player, unsigned int now) {
     Command<COMMAND_SET_TIME_OF_DAY>(13, 0);
     switch (sc.phase) {
     case ScState::NEXT: {
+        WdStage("suite: next");
         if (sc.listPos >= 0 && ++sc.rep < suiteRepeats) {} // the same scenario again
         else { sc.listPos++; sc.rep = 0; }
         if (sc.listPos >= (int)suiteList.size()) return true;
@@ -349,6 +353,7 @@ static bool UpdateSuite(CPlayerPed* player, unsigned int now) {
         return false;
     }
     case ScState::RUN: {
+        WdStage("suite: run");
         const Scenario& s = scenarios[suiteList[sc.listPos]];
         const float t = (now - sc.runStart) / 1000.0f;
         if (now - sc.phaseAt > 2000) { sc.phaseAt = now; ScClear(s); }

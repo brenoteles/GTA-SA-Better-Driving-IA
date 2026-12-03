@@ -399,7 +399,7 @@ public:
     unsigned int brainFrame = 0;
     float brainAccel = 0.0f;          // m/s2 it plans now
     int brainLane = -1;               // the lane it keeps (0 = leftmost of its direction)
-    unsigned int brainLaneOffSince = 0, brainLaneTick = 0, brainLeftAt = 0, brainOffUntil = 0;
+    unsigned int brainSince = 0, brainLaneOffSince = 0, brainLaneTick = 0, brainLeftAt = 0, brainOffUntil = 0;
     int brainLeftLane = -1;           // the lane it last left (not back into it for a while)
     bool brainMustStop = false;       // a red light (or a yellow it stops for) ahead
     bool brainLineOk = false;         // its intent is the road's lane (else straight on, the game steering)
@@ -692,6 +692,75 @@ static DWORD WINAPI WatchdogThread(LPVOID) {
         }
     }
 }
+// Crash log: the game closed three times in the scenario tests with nothing in any log (CrashInfo didn't see it either).
+// The first fatal exception (access violation, stack overflow, illegal instruction...) is written to
+// RealTrafficFix.crash.txt: code, address, module + offset, the mod's stage, the return addresses found on the stack, and a
+// minidump (RealTrafficFix.crash.dmp) for a debugger
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
+static std::string crashPath;
+static volatile long crashWritten = 0;
+static void ModuleOf(DWORD addr, char* name, size_t size, DWORD& offset) {
+    HMODULE mod = nullptr;
+    name[0] = 0;
+    offset = addr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCSTR>(addr), &mod) && mod) {
+        char path[MAX_PATH];
+        GetModuleFileNameA(mod, path, MAX_PATH);
+        const char* base = strrchr(path, '\\');
+        strncpy_s(name, size, base ? base + 1 : path, _TRUNCATE);
+        offset = addr - reinterpret_cast<DWORD>(mod);
+    }
+}
+static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep) {
+    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    const bool fatal = code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_STACK_OVERFLOW || code == EXCEPTION_ILLEGAL_INSTRUCTION ||
+        code == EXCEPTION_INT_DIVIDE_BY_ZERO || code == EXCEPTION_PRIV_INSTRUCTION || code == 0xC0000409 /* stack buffer overrun */ ||
+        code == 0xC0000374 /* heap corruption */;
+    if (!fatal || InterlockedExchange(&crashWritten, 1)) return EXCEPTION_CONTINUE_SEARCH;
+    FILE* f = nullptr;
+    if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        char mod[MAX_PATH];
+        DWORD off;
+        const DWORD eip = ep->ContextRecord->Eip;
+        ModuleOf(eip, mod, sizeof(mod), off);
+        fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d exception 0x%08lX at 0x%08lX (%s+0x%lX), stage '%s', vehicle pool index %d, frame %u\n",
+            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, code, eip, mod, off, const_cast<const char*>(wdStage),
+            static_cast<int>(wdVeh), frameCounter);
+        if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
+            fprintf(f, "  %s 0x%08lX\n", ep->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
+                static_cast<DWORD>(ep->ExceptionRecord->ExceptionInformation[1]));
+        const CONTEXT& c = *ep->ContextRecord;
+        fprintf(f, "  eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX ebp %08lX esp %08lX\n", c.Eax, c.Ebx, c.Ecx, c.Edx,
+            c.Esi, c.Edi, c.Ebp, c.Esp);
+        // return addresses on the stack (code in a module)
+        const DWORD* sp = reinterpret_cast<const DWORD*>(c.Esp);
+        int found = 0;
+        for (int i = 0; i < 1024 && found < 24; i++) {
+            DWORD v;
+            if (IsBadReadPtr(sp + i, 4)) break;
+            v = sp[i];
+            MEMORY_BASIC_INFORMATION mbi;
+            if (v < 0x401000 || !VirtualQuery(reinterpret_cast<LPCVOID>(v), &mbi, sizeof(mbi)) ||
+                !(mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) continue;
+            ModuleOf(v, mod, sizeof(mod), off);
+            fprintf(f, "  [esp+%03X] 0x%08lX %s+0x%lX\n", i * 4, v, mod, off);
+            found++;
+        }
+        fclose(f);
+    }
+    HANDLE h = CreateFileA((crashPath + ".dmp").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        MINIDUMP_EXCEPTION_INFORMATION mei{ GetCurrentThreadId(), ep, FALSE };
+        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), h, MiniDumpWithIndirectlyReferencedMemory, &mei, nullptr, nullptr);
+        CloseHandle(h);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static int debugVehiclesProcessed = 0;
 static int debugRacers = 0;
 static std::fstream lg;
@@ -3750,33 +3819,86 @@ static bool GhostLine(const ExtendedData& xdata, int model, LaneLine& line) {
     return line.n >= 3;
 }
 
-// The centre line of lane laneF along the path ahead, from the first link with road data up to the next gap: a
-// Catmull-Rom spline through the lane point at every link, sampled every ~3 m (straight lines between the link points
-// cut inside the curves and turned at each point: the direction, and the D term, jumped there)
+// The centre line of lane laneF along the path ahead, from the first link with road data up to the next gap. Each link
+// is its lane's straight line from node to node; at every node the two meet in a corner, rounded off by a curve that
+// starts and ends up to half a link from it (so a chain of nodes along a bend is one smooth bend) and, in a turn (over
+// 35 degrees), as round as a 12 m street corner at most. A U-turn over a short link (J8) is then a real U as wide as
+// the lanes are apart. (It was a Catmull-Rom spline through the middle of each link: through a U-turn its two legs met
+// in a point 150 m long, the car was projected onto the way back and saw a straight line: 56 km/h into the U-turn)
 static void BuildLaneLine(const ExtendedData& xdata, float laneF, LaneLine& line) {
-    CVector2D ctrl[MAX_LOOKAHEAD_NODES + 1];
-    int m = 1; // [0]: filled below
+    // The corners: where the lane lines of two links in a row cross (the lane point at the node when they're parallel)
+    CVector2D v[MAX_LOOKAHEAD_NODES + 2];
+    int m = 0;
+    CVector2D prevPos, prevDir;
+    bool have = false;
     for (int i = 0; i + 1 < xdata.pathCount && i < MAX_LOOKAHEAD_NODES; i++) {
         if (!xdata.pathLinkOk[i]) {
-            if (m > 1) break;
+            if (have) break;
             continue;
         }
         const CVector2D& d = xdata.pathLinkDir[i];
         const float lane = std::clamp(laneF, -0.5f, xdata.pathLanes[i] - 0.5f);
-        const CVector2D pt = xdata.pathLinkPos[i] + CVector2D(d.y, -d.x) * ((xdata.pathLaneOffset[i] + lane) * LANE_WIDTH);
-        if (m > 1 && (pt - ctrl[m - 1]).Magnitude() < 0.5f) continue;
-        ctrl[m++] = pt;
+        const CVector2D pos = xdata.pathLinkPos[i] + CVector2D(d.y, -d.x) * ((xdata.pathLaneOffset[i] + lane) * LANE_WIDTH);
+        // where the node is along this lane line
+        auto at = [&](int node) { return pos + d * CVector2D::Dot(xdata.path[node].To2D() - pos, d); };
+        if (!have) {
+            // The link behind the car is rarely known: the line starts 30 m before the first known link's start node (it
+            // started in front of the car: test 164321)
+            v[m++] = at(i) - d * 30.0f;
+            have = true;
+        }
+        else {
+            const float cr = CVector2D::Cross(prevDir, d);
+            CVector2D corner = (at(i) + (prevPos + prevDir * CVector2D::Dot(xdata.path[i].To2D() - prevPos, prevDir))) * 0.5f;
+            if (std::abs(cr) > 0.1f) {
+                const float t = CVector2D::Cross(pos - prevPos, d) / cr;
+                const CVector2D c = prevPos + prevDir * t;
+                if ((c - xdata.path[i].To2D()).Magnitude() < 30.0f) corner = c;
+            }
+            if ((corner - v[m - 1]).Magnitude() > 0.5f) v[m++] = corner;
+        }
+        prevPos = pos;
+        prevDir = d;
+        if (i + 2 >= xdata.pathCount || i + 1 >= MAX_LOOKAHEAD_NODES || !xdata.pathLinkOk[i + 1]) {
+            const CVector2D end = at(i + 1);
+            if ((end - v[m - 1]).Magnitude() > 0.5f) v[m++] = end;
+        }
     }
-    // The link behind the car is rarely known (the previous node's link): the first known point is then often ahead of
-    // the car, and the line started in front of it (the controller was off 98% of the time, test 164321). It's extended
-    // 30 m back, straight
     line.n = 0;
-    if (m < 3) return;
-    {
-        const CVector2D d = ctrl[2] - ctrl[1];
-        ctrl[0] = ctrl[1] - d * (30.0f / std::max(d.Magnitude(), 0.001f));
+    if (m < 2) return;
+    auto add = [&](const CVector2D& pt) {
+        if (line.n >= MAX_LANE_LINE) return;
+        if (line.n && (pt - line.pts[line.n - 1]).Magnitude() < 0.05f) return;
+        line.cum[line.n] = line.n ? line.cum[line.n - 1] + (pt - line.pts[line.n - 1]).Magnitude() : 0.0f;
+        line.pts[line.n++] = pt;
+    };
+    // straight to b, a point every 3 m
+    auto straight = [&](const CVector2D& a, const CVector2D& b) {
+        const int steps = std::clamp(static_cast<int>((b - a).Magnitude() / 3.0f), 1, 100);
+        for (int k = 1; k <= steps; k++) add(a + (b - a) * (static_cast<float>(k) / steps));
+    };
+    add(v[0]);
+    CVector2D from = v[0];
+    for (int j = 1; j + 1 < m; j++) {
+        const CVector2D in = v[j] - v[j - 1], out = v[j + 1] - v[j];
+        const float li = in.Magnitude(), lo = out.Magnitude();
+        if (li < 0.01f || lo < 0.01f) continue;
+        const float cosA = std::clamp(CVector2D::Dot(in, out) / (li * lo), -1.0f, 1.0f);
+        const float angle = std::acos(cosA);
+        float trim = std::min(li * (j == 1 ? 1.0f : 0.5f), lo * (j + 2 == m ? 1.0f : 0.5f));
+        if (angle > 0.61f) trim = std::min(trim, 12.0f * std::tan(std::min(angle, 2.9f) * 0.5f)); // a turn: a corner's radius
+        if (angle < 0.01f || trim < 0.05f) continue;
+        const CVector2D p0 = v[j] - in * (trim / li), p2 = v[j] + out * (trim / lo);
+        straight(from, p0);
+        // a quadratic curve with the corner as its control point, a point every ~1.5 m
+        const int steps = std::clamp(static_cast<int>(2.0f * trim * (1.0f + angle) / 1.5f), 2, 40);
+        for (int k = 1; k <= steps; k++) {
+            const float t = static_cast<float>(k) / steps;
+            add(p0 * ((1.0f - t) * (1.0f - t)) + v[j] * (2.0f * t * (1.0f - t)) + p2 * (t * t));
+        }
+        from = p2;
     }
-    SplineInto(ctrl, m, line);
+    straight(from, v[m - 1]);
 }
 
 // A Catmull-Rom spline through the points, sampled every ~3 m
@@ -3807,8 +3929,9 @@ static CVector2D LinePointAt(const LaneLine& line, float sAt) {
     return line.pts[k] + (line.pts[k + 1] - line.pts[k]) * ((sAt - line.cum[k]) / len);
 }
 
-// Where the car is along the line (m) and how far right of it (m)
-static void ProjectOnLine(const LaneLine& line, const CVector2D& pos, float& along, float& right) {
+// Where the car is along the line (m) and how far right of it (m). fwd (the car's heading): the part of the line going
+// its way is preferred (where the line comes back near itself, a U-turn, the nearest part was the way back)
+static void ProjectOnLine(const LaneLine& line, const CVector2D& pos, float& along, float& right, const CVector2D* fwd = nullptr) {
     float best = 1e9f;
     along = 0.0f;
     right = 0.0f;
@@ -3817,7 +3940,8 @@ static void ProjectOnLine(const LaneLine& line, const CVector2D& pos, float& alo
         const float len = std::max(ab.Magnitude(), 0.001f);
         const CVector2D dir = ab * (1.0f / len);
         const float t = std::clamp(CVector2D::Dot(pos - a, dir), 0.0f, len);
-        const float dist = (a + dir * t - pos).Magnitude();
+        float dist = (a + dir * t - pos).Magnitude();
+        if (fwd) dist += 6.0f * (1.0f - CVector2D::Dot(dir, *fwd));
         if (dist < best) {
             best = dist;
             along = line.cum[k] + t;
@@ -5243,6 +5367,8 @@ public:
         if (cfgRoadEdges) LoadRoadEdges(dir + "RealTrafficFix.roadedges.txt");
         wdPath = dir + "RealTrafficFix.watchdog.txt";
         CreateThread(nullptr, 0, WatchdogThread, nullptr, 0, nullptr);
+        crashPath = dir + "RealTrafficFix.crash";
+        AddVectoredExceptionHandler(0, CrashHandler);
         townFile = dir + "RealTrafficFix.town.txt";
         learnedFile = dir + "RealTrafficFix.limits.txt"; // v2 measurement (the old .learned.txt values were inflated);
         if (cfgAdaptiveLimits) LoadLearnedLimits();
