@@ -68,38 +68,113 @@ static const ScCar scQueue[] = {
     { 1360.0f, -2144.0f, -1.0f, 0.0f, 1, 13.0f,  850.0f, -2144.0f },
     { 1370.0f, -2144.0f, -1.0f, 0.0f, 0, 14.0f,  850.0f, -2144.0f, 5.0f },
 };
-// The ring freeway's south side, westbound, 3 lanes into the work zone (x 1100 -> 600: the right lane closed): the cars
-// in the right lane merge one by one into the gaps the middle lane leaves them (zipper)
+// The ring freeway's south side, westbound, busy: 24 cars in its 3 lanes and 12 more coming, into the work zone (x 1100
+// -> 600: the right lane closed): the cars in the right lane merge into the gaps the middle lane leaves them (zipper)
 static const ScCar scZipper[] = {
-    { 1400.0f, -2850.0f, -1.0f, 0.0f, 0, 22.0f, 350.0f, -2850.0f },
-    { 1390.0f, -2850.0f, -1.0f, 0.0f, 1, 22.0f, 350.0f, -2850.0f },
-    { 1380.0f, -2850.0f, -1.0f, 0.0f, 2, 22.0f, 350.0f, -2850.0f },
-    { 1340.0f, -2850.0f, -1.0f, 0.0f, 2, 20.0f, 350.0f, -2850.0f },
-    { 1330.0f, -2850.0f, -1.0f, 0.0f, 1, 21.0f, 350.0f, -2850.0f },
-    { 1310.0f, -2850.0f, -1.0f, 0.0f, 0, 23.0f, 350.0f, -2850.0f },
-    { 1270.0f, -2850.0f, -1.0f, 0.0f, 2, 19.0f, 350.0f, -2850.0f },
-    { 1250.0f, -2850.0f, -1.0f, 0.0f, 1, 22.0f, 350.0f, -2850.0f },
-    { 1220.0f, -2850.0f, -1.0f, 0.0f, 0, 22.0f, 350.0f, -2850.0f },
-    { 1200.0f, -2850.0f, -1.0f, 0.0f, 2, 20.0f, 350.0f, -2850.0f },
+    { 1420.0f, -2850.0f, -1.00f, 0.00f, 0, 22.0f, 350.0f, -2850.0f },
+    { 1384.0f, -2850.0f, -1.00f, 0.00f, 0, 21.0f, 350.0f, -2850.0f },
+    { 1348.0f, -2850.0f, -1.00f, 0.00f, 0, 23.0f, 350.0f, -2850.0f },
+    { 1312.0f, -2850.0f, -1.00f, 0.00f, 0, 20.0f, 350.0f, -2850.0f },
+    { 1276.0f, -2850.0f, -1.00f, 0.00f, 0, 22.0f, 350.0f, -2850.0f },
+    { 1240.0f, -2850.0f, -1.00f, 0.00f, 0, 21.0f, 350.0f, -2850.0f },
+    { 1204.0f, -2850.0f, -1.00f, 0.00f, 0, 23.0f, 350.0f, -2850.0f },
+    { 1168.0f, -2850.0f, -1.00f, 0.00f, 0, 22.0f, 350.0f, -2850.0f },
+    { 1408.0f, -2850.0f, -1.00f, 0.00f, 1, 21.0f, 350.0f, -2850.0f },
+    { 1372.0f, -2850.0f, -1.00f, 0.00f, 1, 23.0f, 350.0f, -2850.0f },
+    { 1336.0f, -2850.0f, -1.00f, 0.00f, 1, 20.0f, 350.0f, -2850.0f },
+    { 1300.0f, -2850.0f, -1.00f, 0.00f, 1, 22.0f, 350.0f, -2850.0f },
+    { 1264.0f, -2850.0f, -1.00f, 0.00f, 1, 21.0f, 350.0f, -2850.0f },
+    { 1228.0f, -2850.0f, -1.00f, 0.00f, 1, 23.0f, 350.0f, -2850.0f },
+    { 1192.0f, -2850.0f, -1.00f, 0.00f, 1, 22.0f, 350.0f, -2850.0f },
+    { 1156.0f, -2850.0f, -1.00f, 0.00f, 1, 22.0f, 350.0f, -2850.0f },
+    { 1396.0f, -2850.0f, -1.00f, 0.00f, 2, 23.0f, 350.0f, -2850.0f },
+    { 1360.0f, -2850.0f, -1.00f, 0.00f, 2, 20.0f, 350.0f, -2850.0f },
+    { 1324.0f, -2850.0f, -1.00f, 0.00f, 2, 22.0f, 350.0f, -2850.0f },
+    { 1288.0f, -2850.0f, -1.00f, 0.00f, 2, 21.0f, 350.0f, -2850.0f },
+    { 1252.0f, -2850.0f, -1.00f, 0.00f, 2, 23.0f, 350.0f, -2850.0f },
+    { 1216.0f, -2850.0f, -1.00f, 0.00f, 2, 22.0f, 350.0f, -2850.0f },
+    { 1180.0f, -2850.0f, -1.00f, 0.00f, 2, 22.0f, 350.0f, -2850.0f },
+    { 1144.0f, -2850.0f, -1.00f, 0.00f, 2, 21.0f, 350.0f, -2850.0f },
+    { 1420.0f, -2850.0f, -1.00f, 0.00f, 0, 22.0f, 350.0f, -2850.0f, 6.0f },
+    { 1380.0f, -2850.0f, -1.00f, 0.00f, 0, 22.0f, 350.0f, -2850.0f, 6.0f },
+    { 1408.0f, -2850.0f, -1.00f, 0.00f, 1, 22.0f, 350.0f, -2850.0f, 6.0f },
+    { 1368.0f, -2850.0f, -1.00f, 0.00f, 1, 22.0f, 350.0f, -2850.0f, 6.0f },
+    { 1396.0f, -2850.0f, -1.00f, 0.00f, 2, 22.0f, 350.0f, -2850.0f, 6.0f },
+    { 1356.0f, -2850.0f, -1.00f, 0.00f, 2, 22.0f, 350.0f, -2850.0f, 6.0f },
+    { 1420.0f, -2850.0f, -1.00f, 0.00f, 0, 22.0f, 350.0f, -2850.0f, 12.0f },
+    { 1380.0f, -2850.0f, -1.00f, 0.00f, 0, 22.0f, 350.0f, -2850.0f, 12.0f },
+    { 1408.0f, -2850.0f, -1.00f, 0.00f, 1, 22.0f, 350.0f, -2850.0f, 12.0f },
+    { 1368.0f, -2850.0f, -1.00f, 0.00f, 1, 22.0f, 350.0f, -2850.0f, 12.0f },
+    { 1396.0f, -2850.0f, -1.00f, 0.00f, 2, 22.0f, 350.0f, -2850.0f, 12.0f },
+    { 1356.0f, -2850.0f, -1.00f, 0.00f, 2, 22.0f, 350.0f, -2850.0f, 12.0f },
 };
-// The east entry: cars from the roundabout onto the ring (southbound, 3 lanes) on its acceleration lane, which ends
-// 150 m on (a zipper on the bend), with the freeway's own traffic coming down beside them
+// The east entry, busy: 12 cars coming down the ring (southbound, 3 lanes) and 6 from the roundabout onto it, one
+// after another, on the acceleration lane, which ends 150 m on (a zipper on the bend)
 static const ScCar scRamp[] = {
-    { 2700.0f, -2420.0f, 0.0f, -1.0f, 0, 24.0f, 2400.0f, -2850.0f },
-    { 2700.0f, -2440.0f, 0.0f, -1.0f, 1, 24.0f, 2400.0f, -2850.0f },
-    { 2700.0f, -2460.0f, 0.0f, -1.0f, 2, 23.0f, 2400.0f, -2850.0f },
-    { 2700.0f, -2380.0f, 0.0f, -1.0f, 2, 25.0f, 2400.0f, -2850.0f },
-    { 2700.0f, -2350.0f, 0.0f, -1.0f, 1, 25.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2290.0f, 0.00f, -1.00f, 0, 24.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2340.0f, 0.00f, -1.00f, 0, 23.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2390.0f, 0.00f, -1.00f, 0, 24.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2440.0f, 0.00f, -1.00f, 0, 23.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2300.0f, 0.00f, -1.00f, 1, 24.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2350.0f, 0.00f, -1.00f, 1, 23.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2400.0f, 0.00f, -1.00f, 1, 24.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2450.0f, 0.00f, -1.00f, 1, 23.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2310.0f, 0.00f, -1.00f, 2, 24.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2360.0f, 0.00f, -1.00f, 2, 23.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2410.0f, 0.00f, -1.00f, 2, 24.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2460.0f, 0.00f, -1.00f, 2, 23.0f, 2400.0f, -2850.0f },
     { 2600.0f, -2497.0f, 0.99f, -0.14f, 0, 14.0f, 2400.0f, -2850.0f },
-    { 2570.0f, -2493.0f, 0.99f, -0.14f, 0, 13.0f, 2400.0f, -2850.0f, 1.5f },
+    { 2600.0f, -2497.0f, 0.99f, -0.14f, 0, 14.0f, 2400.0f, -2850.0f, 2.0f },
     { 2600.0f, -2497.0f, 0.99f, -0.14f, 0, 14.0f, 2400.0f, -2850.0f, 4.0f },
+    { 2600.0f, -2497.0f, 0.99f, -0.14f, 0, 14.0f, 2400.0f, -2850.0f, 6.0f },
+    { 2600.0f, -2497.0f, 0.99f, -0.14f, 0, 14.0f, 2400.0f, -2850.0f, 8.0f },
+    { 2600.0f, -2497.0f, 0.99f, -0.14f, 0, 14.0f, 2400.0f, -2850.0f, 10.0f },
+};
+// Av. B busy both ways between its lights (12 cars each way in its 3 lanes) and the cross streets (Rua x=1100 south,
+// Rua x=800 and x=1700 north) feeding its junctions
+static const ScCar scAvenue[] = {
+    { 760.0f, -2359.6f, 1.00f, 0.00f, 0, 13.0f, 1650.0f, -2359.6f },
+    { 700.0f, -2359.6f, 1.00f, 0.00f, 0, 12.0f, 1650.0f, -2359.6f },
+    { 640.0f, -2359.6f, 1.00f, 0.00f, 0, 13.0f, 1650.0f, -2359.6f },
+    { 580.0f, -2359.6f, 1.00f, 0.00f, 0, 12.0f, 1650.0f, -2359.6f },
+    { 745.0f, -2359.6f, 1.00f, 0.00f, 1, 13.0f, 1650.0f, -2359.6f },
+    { 685.0f, -2359.6f, 1.00f, 0.00f, 1, 12.0f, 1650.0f, -2359.6f },
+    { 625.0f, -2359.6f, 1.00f, 0.00f, 1, 13.0f, 1650.0f, -2359.6f },
+    { 565.0f, -2359.6f, 1.00f, 0.00f, 1, 12.0f, 1650.0f, -2359.6f },
+    { 730.0f, -2359.6f, 1.00f, 0.00f, 2, 13.0f, 1650.0f, -2359.6f },
+    { 670.0f, -2359.6f, 1.00f, 0.00f, 2, 12.0f, 1650.0f, -2359.6f },
+    { 610.0f, -2359.6f, 1.00f, 0.00f, 2, 13.0f, 1650.0f, -2359.6f },
+    { 550.0f, -2359.6f, 1.00f, 0.00f, 2, 12.0f, 1650.0f, -2359.6f },
+    { 1740.0f, -2340.4f, -1.00f, 0.00f, 0, 13.0f, 850.0f, -2340.4f },
+    { 1800.0f, -2340.4f, -1.00f, 0.00f, 0, 12.0f, 850.0f, -2340.4f },
+    { 1860.0f, -2340.4f, -1.00f, 0.00f, 0, 13.0f, 850.0f, -2340.4f },
+    { 1920.0f, -2340.4f, -1.00f, 0.00f, 0, 12.0f, 850.0f, -2340.4f },
+    { 1755.0f, -2340.4f, -1.00f, 0.00f, 1, 13.0f, 850.0f, -2340.4f },
+    { 1815.0f, -2340.4f, -1.00f, 0.00f, 1, 12.0f, 850.0f, -2340.4f },
+    { 1875.0f, -2340.4f, -1.00f, 0.00f, 1, 13.0f, 850.0f, -2340.4f },
+    { 1935.0f, -2340.4f, -1.00f, 0.00f, 1, 12.0f, 850.0f, -2340.4f },
+    { 1770.0f, -2340.4f, -1.00f, 0.00f, 2, 13.0f, 850.0f, -2340.4f },
+    { 1830.0f, -2340.4f, -1.00f, 0.00f, 2, 12.0f, 850.0f, -2340.4f },
+    { 1890.0f, -2340.4f, -1.00f, 0.00f, 2, 13.0f, 850.0f, -2340.4f },
+    { 1950.0f, -2340.4f, -1.00f, 0.00f, 2, 12.0f, 850.0f, -2340.4f },
+    { 1100.0f, -2200.0f, 0.00f, -1.00f, 0, 11.0f, 1100.0f, -2530.0f },
+    { 800.0f, -2520.0f, 0.00f, 1.00f, 0, 11.0f, 800.0f, -2175.0f },
+    { 1100.0f, -2250.0f, 0.00f, -1.00f, 0, 11.0f, 1100.0f, -2530.0f },
+    { 800.0f, -2470.0f, 0.00f, 1.00f, 0, 11.0f, 800.0f, -2175.0f },
+    { 1100.0f, -2210.0f, 0.00f, -1.00f, 1, 11.0f, 1100.0f, -2530.0f },
+    { 800.0f, -2510.0f, 0.00f, 1.00f, 1, 11.0f, 800.0f, -2175.0f },
+    { 1100.0f, -2260.0f, 0.00f, -1.00f, 1, 11.0f, 1100.0f, -2530.0f },
+    { 800.0f, -2460.0f, 0.00f, 1.00f, 1, 11.0f, 800.0f, -2175.0f },
+    { 1700.0f, -2500.0f, 0.00f, 1.00f, 0, 11.0f, 1700.0f, -2175.0f },
+    { 1700.0f, -2450.0f, 0.00f, 1.00f, 0, 11.0f, 1700.0f, -2175.0f },
 };
 static const Scenario scenarios[] = {
     { "retorno_j8", "J8: fim da Av. B (retorno, conversoes, cruzamento)", 560.0f, -2350.0f, 60, scJ8, (int)std::size(scJ8) },
     { "parado", "Carro parado na faixa (Av. A)", 980.0f, -2156.0f, 45, scParked, (int)std::size(scParked) },
     { "fila", "Fila no semaforo (Av. A x Rua 1100)", 1180.0f, -2144.0f, 55, scQueue, (int)std::size(scQueue) },
-    { "ziper", "Obras na rodovia: 3 -> 2 faixas (ziper)", 950.0f, -2850.0f, 50, scZipper, (int)std::size(scZipper) },
-    { "rampa", "Entrada leste na rodovia (faixa de aceleracao)", 2680.0f, -2600.0f, 50, scRamp, (int)std::size(scRamp) },
+    { "ziper", "Obras na rodovia: 3 -> 2 faixas (ziper)", 950.0f, -2850.0f, 60, scZipper, (int)std::size(scZipper) },
+    { "avenida", "Av. B cheia nos dois sentidos, com as ruas transversais", 1200.0f, -2350.0f, 70, scAvenue, (int)std::size(scAvenue) },
+    { "rampa", "Entrada leste na rodovia (faixa de aceleracao)", 2680.0f, -2600.0f, 55, scRamp, (int)std::size(scRamp) },
 };
 static constexpr int NUM_SCENARIOS = (int)std::size(scenarios);
 static const int scModels[] = { 426, 405, 400, 445, 410, 421, 439, 466, 492, 540, 547, 551, 560, 579, 402, 415, 413, 482 };
@@ -124,11 +199,12 @@ struct ScState {
     int listPos = -1, rep = 0;
     enum { NEXT, LOAD, RUN, END } phase = NEXT;
     unsigned int phaseAt = 0, runStart = 0;
-    ScRunCar cars[16];
+    ScRunCar cars[48];
     unsigned int seed = 1;
     int collisionsAtStart = 0, closeCalls = 0;
     std::map<std::pair<CVehicle*, CVehicle*>, unsigned int> close; // pairs within 0.5 m, last seen
     CVector camLook, camDir;            // the following camera: where it looks, the cars' way (eased)
+    float camBack = 55.0f;              // how far back (and up) it is: further out the more the cars spread
     unsigned int playerMovedAt = 0;
 };
 static ScState sc;
@@ -391,6 +467,7 @@ static bool UpdateSuite(CPlayerPed* player, unsigned int now) {
         sc.runStart = now;
         sc.camLook = CVector(s.cx, s.cy, 2260.0f);
         sc.camDir = CVector(0.0f, 1.0f, 0.0f);
+        sc.camBack = 55.0f;
         sc.playerMovedAt = now;
         sc.collisionsAtStart = collisionCount;
         sc.closeCalls = 0;
@@ -453,6 +530,15 @@ static bool UpdateSuite(CPlayerPed* player, unsigned int now) {
             if (n > 0) {
                 const float dt = CTimer::ms_fTimeStep / GAME_SPEED_TO_MPS;
                 const CVector mid = sum * (1.0f / n);
+                // far enough to have most of them in view (a busy scenario spreads over a kilometre)
+                float spread = 0.0f;
+                for (int i = 0; i < s.numCars; i++) {
+                    const ScRunCar& rc = sc.cars[i];
+                    if (s.cars[i].parked || !rc.veh || CPools::GetVehicle(rc.handle) != rc.veh) continue;
+                    spread = std::max(spread, (rc.veh->GetPosition() - mid).Magnitude2D());
+                }
+                const float back = std::clamp(spread * 0.7f, 55.0f, 260.0f);
+                sc.camBack += (back - sc.camBack) * std::min(0.5f * dt, 1.0f);
                 sc.camLook += (mid - sc.camLook) * std::min(1.5f * dt, 1.0f);
                 dir.z = 0.0f;
                 if (dir.Magnitude() > 0.1f) {
@@ -461,7 +547,7 @@ static bool UpdateSuite(CPlayerPed* player, unsigned int now) {
                     sc.camDir.z = 0.0f;
                     sc.camDir.Normalize();
                 }
-                const CVector cam = sc.camLook - sc.camDir * 55.0f + CVector(0.0f, 0.0f, 40.0f);
+                const CVector cam = sc.camLook - sc.camDir * sc.camBack + CVector(0.0f, 0.0f, sc.camBack * 0.75f);
                 Command<COMMAND_SET_FIXED_CAMERA_POSITION>(cam.x, cam.y, cam.z, 0.0f, 0.0f, 0.0f);
                 Command<COMMAND_POINT_CAMERA_AT_POINT>(sc.camLook.x, sc.camLook.y, sc.camLook.z, 2);
                 if (now - sc.playerMovedAt > 1000) {
