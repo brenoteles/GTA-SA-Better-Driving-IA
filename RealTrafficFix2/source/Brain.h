@@ -615,19 +615,57 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
             windows.push_back({ k * kDt, lo - 1.5f });
         }
     }
-    // A car ahead that the body still overlaps sideways (0.4 m to spare): in the way until the car itself is clear of it,
-    // whatever the path says (changing out round a car standing in the lane, the path had already moved over and a car at
-    // 26 km/h clipped its corner; another ran into one waiting to get out too). Any car within 12 m, one standing there for
-    // good within 60 m (further on, on a bend, the straight line ahead isn't the road)
+    // A car standing in the lane for good ahead that the body still overlaps sideways (0.4 m to spare): in the way until
+    // the car itself is clear of it, whatever the path says (changing out round it, the path had already moved over and a
+    // car at 26 km/h clipped its corner). (Any car within 12 m: in J8's U-turn the cars half way round saw each other
+    // straight ahead and stood there; the box guard below does it along the path)
     for (const Agent& o : world) {
-        if (o.veh == veh || !o.veh || std::abs(o.z - me.z) > 4.0f) continue;
+        if (o.veh == veh || !IsBlocker(o) || std::abs(o.z - me.z) > 4.0f) continue;
         const CVector2D rel = o.pos - me.pos;
         const float along = CVector2D::Dot(rel, me.fwd), across = std::abs(CVector2D::Cross(me.fwd, rel));
-        if (along <= 0.0f || along > (IsBlocker(o) ? 60.0f : 12.0f) || across > e.halfW + o.halfW + 0.4f) continue;
+        if (along <= 0.0f || along > 60.0f || across > e.halfW + o.halfW + 0.4f) continue;
         const float gap = std::max(along - e.halfL - o.halfL, 0.1f);
         const float vl = std::max(o.speed * CVector2D::Dot(o.fwd, me.fwd), 0.0f);
         const float aB = Idm(e.v, vl, gap, e.a, e.b, e.T, 1.0f, e.vdes);
         if (aB < aCmd) { aCmd = aB; lim = LIMIT_LEADER; }
+    }
+    // Last guard, by the bodies themselves: its own box moved on 0.3 / 0.6 / 1 s at the planned acceleration against every
+    // car's box where it is now (and where it'll be, moving). Touching then: no gas, or braking hard if it's 0.6 s off. (A
+    // car waiting in J8's median went on its green and ran into the one in front of it, both of them half way round the
+    // U-turn: at an angle, out of each other's paths and out of the straight-ahead check above)
+    {
+        auto overlap = [](const CVector2D& pa, const CVector2D& fa, float la, float wa, const CVector2D& pb, const CVector2D& fb,
+                          float lb, float wb) {
+            const CVector2D axes[4] = { fa, CVector2D(-fa.y, fa.x), fb, CVector2D(-fb.y, fb.x) };
+            const CVector2D d = pb - pa;
+            for (const CVector2D& ax : axes) {
+                const float ra = la * std::abs(CVector2D::Dot(fa, ax)) + wa * std::abs(CVector2D::Cross(fa, ax));
+                const float rb = lb * std::abs(CVector2D::Dot(fb, ax)) + wb * std::abs(CVector2D::Cross(fb, ax));
+                if (std::abs(CVector2D::Dot(d, ax)) > ra + rb) return false;
+            }
+            return true;
+        };
+        const float aPlan = std::max(aCmd, 0.0f);
+        for (const Agent& o : world) {
+            if (o.veh == veh || !o.veh || std::abs(o.z - me.z) > 4.0f || (o.pos - me.pos).MagnitudeSqr() > 30.0f * 30.0f) continue;
+            for (float t : { 0.3f, 0.6f, 1.0f }) {
+                // along its own path (straight ahead, a bend braked it for the cars in the next lane), from where it is
+                const float d = Travel(e.v, aPlan, t);
+                CVector2D myDir = me.fwd, myAt = me.pos + me.fwd * d;
+                if (N >= 3 && d > 3.0f) {
+                    myAt = PointAt(P, N, d, &myDir) + (me.pos - P[0]) * std::max(1.0f - d / 10.0f, 0.0f);
+                }
+                const CVector2D itAt = o.pos + o.fwd * (o.speed * t);
+                // (not one already touching now: the nudge and the others' brakes; only the one we'd drive into)
+                if (overlap(me.pos, me.fwd, e.halfL, e.halfW, o.pos, o.fwd, o.halfL, o.halfW)) break;
+                if (!overlap(myAt, myDir, e.halfL + 0.3f, e.halfW + 0.1f, itAt, o.fwd, o.halfL, o.halfW)) continue;
+                if (CVector2D::Dot(o.pos - me.pos, me.fwd) <= 0.0f) break; // behind us: its job
+                if (t <= 0.6f && e.v > 1.0f) { aCmd = std::min(aCmd, -e.bMax); statEmergency++; }
+                else aCmd = std::min(aCmd, e.v > 0.5f ? -e.b : 0.0f);
+                lim = LIMIT_LEADER;
+                break;
+            }
+        }
     }
     bool yielding = false;
     if (!windows.empty()) {

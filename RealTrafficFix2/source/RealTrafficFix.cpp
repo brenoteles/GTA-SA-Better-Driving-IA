@@ -3839,7 +3839,7 @@ static bool GhostLine(const ExtendedData& xdata, int model, LaneLine& line) {
 // in a point 150 m long, the car was projected onto the way back and saw a straight line: 56 km/h into the U-turn)
 static void BuildLaneLine(const ExtendedData& xdata, float laneF, LaneLine& line) {
     // The corners: where the lane lines of two links in a row cross (the lane point at the node when they're parallel)
-    CVector2D v[MAX_LOOKAHEAD_NODES + 2];
+    CVector2D v[MAX_LOOKAHEAD_NODES + 4]; // (a vertex per link + 1: up to 2 links behind + the path's)
     int m = 0;
     CVector2D prevPos, prevDir;
     bool have = false;
@@ -3887,33 +3887,34 @@ static void BuildLaneLine(const ExtendedData& xdata, float laneF, LaneLine& line
             at = xdata.seenLinks[found].start;
         }
     }
+    // All the links in a row: the ones it came along, then the path's, up to the first without road data
+    struct LinkRec { CVector2D pos, dir, start, end; float laneOffset; int lanes; };
+    LinkRec recs[MAX_LOOKAHEAD_NODES + 2];
+    int nRecs = 0;
     for (int b = nBack - 1; b >= 0; b--) {
         const auto& l = xdata.seenLinks[backIdx[b]];
-        addLink(l.pos, l.dir, l.laneOffset, l.lanes, l.start, l.end, false);
+        recs[nRecs++] = { l.pos, l.dir, l.start, l.end, l.laneOffset, l.lanes };
     }
-    const bool useBack = nBack > 0;
-    const CVector2D backDir = useBack ? xdata.seenLinks[backIdx[0]].dir : CVector2D(0.0f, 0.0f);
-    // A U-turn over a short link (under 25 m, the road after it going back the way the one before came): out into the
-    // outer lane after it (inner lane to inner lane over J8's median was a U 8 m wide: no car turns that tight, they all
-    // swung wide, off the paths the others expected, and ran into each other)
-    const int links = std::min(xdata.pathCount - 1, MAX_LOOKAHEAD_NODES);
-    int uLink = -1;
-    for (int i = 0; i + 1 < links && uLink < 0; i++) {
-        const bool prevOk = i > 0 ? xdata.pathLinkOk[i - 1] : useBack;
-        const CVector2D prevDir = i > 0 ? xdata.pathLinkDir[i - 1] : backDir;
-        if (prevOk && xdata.pathLinkOk[i] && xdata.pathLinkOk[i + 1] && (xdata.path[i + 1] - xdata.path[i]).Magnitude2D() < 25.0f &&
-            CVector2D::Dot(prevDir, xdata.pathLinkDir[i + 1]) < -0.8f) uLink = i;
-    }
-    const float laneIn = laneF;
-    for (int i = 0; i < links; i++) {
+    for (int i = 0; i < std::min(xdata.pathCount - 1, MAX_LOOKAHEAD_NODES); i++) {
         if (!xdata.pathLinkOk[i]) {
-            if (have) break;
+            if (nRecs > 0) break;
             continue;
         }
-        const bool last = i + 1 >= links || !xdata.pathLinkOk[i + 1];
-        laneF = uLink >= 0 && i > uLink ? xdata.pathLanes[i] - 1.0f : laneIn;
-        addLink(xdata.pathLinkPos[i], xdata.pathLinkDir[i], xdata.pathLaneOffset[i], xdata.pathLanes[i], xdata.path[i].To2D(),
-            xdata.path[i + 1].To2D(), last);
+        recs[nRecs++] = { xdata.pathLinkPos[i], xdata.pathLinkDir[i], xdata.path[i].To2D(), xdata.path[i + 1].To2D(),
+            xdata.pathLaneOffset[i], xdata.pathLanes[i] };
+    }
+    // A U-turn over a short link (under 25 m, the road after it going back the way the one before came): out into the
+    // outer lane after it (inner lane to inner lane over J8's median was a U 8 m wide: no car turns that tight, they all
+    // swung wide, off the paths the others expected, and ran into each other). Found among the links it came along too:
+    // half way round, the lane out of it must not change
+    int uRec = -1;
+    for (int r = 1; r + 1 < nRecs && uRec < 0; r++) {
+        if ((recs[r].end - recs[r].start).Magnitude() < 25.0f && CVector2D::Dot(recs[r - 1].dir, recs[r + 1].dir) < -0.8f) uRec = r;
+    }
+    const float laneIn = laneF;
+    for (int r = 0; r < nRecs; r++) {
+        laneF = uRec >= 0 && r > uRec ? recs[r].lanes - 1.0f : laneIn;
+        addLink(recs[r].pos, recs[r].dir, recs[r].laneOffset, recs[r].lanes, recs[r].start, recs[r].end, r + 1 == nRecs);
     }
     laneF = laneIn;
     line.n = 0;

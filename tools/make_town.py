@@ -45,8 +45,12 @@ Y_A, Y_B, Y_C = -2150, -2350, -2550
 ROADS = []
 
 
-def road(name, pts, fwd, back, kind):
-    ROADS.append({'name': name, 'pts': [tuple(p) for p in pts], 'fwd': fwd, 'back': back, 'kind': kind})
+def road(name, pts, fwd, back, kind, start_side=None, end_side=None, profile=None):
+    """start_side / end_side (metres, (dx, dy) of the road it joins there): its lane at its first / last point is that
+    far to the right of the joined road's way (a ramp leaves / joins a freeway's outer lane, not its middle), easing to its
+    own centre line by its first / last kept point. profile: stretches with other lanes (see RING_PROFILE)"""
+    ROADS.append({'name': name, 'pts': [tuple(p) for p in pts], 'fwd': fwd, 'back': back, 'kind': kind,
+                  'start_side': start_side, 'end_side': end_side, 'profile': profile or []})
 
 
 def half_width(lanes, median):
@@ -80,17 +84,39 @@ for x, fwd, back, label in ((500, 1, 1, '1+1'), (800, 0, 2, 'mao unica norte, 2'
     road('Rua x=%d (%s)' % (x, label), pts, fwd, back, 'street')
 divided('Rua x=1400 (2+2, canteiro)', (1400, YA_N), (1400, Y_C), 2, 2.0, 'street')
 
-# The ring freeway: one way, clockwise (north side eastbound), 3 lanes; its exits and entries on the right (inside)
-RING = [(350, -1850), (2450, -1850), (2700, -1850, 200), (2700, -2100), (2700, -2600), (2700, -2850, 200),
-        (1700, -2850), (100, -2850, 200), (100, -2450), (100, -1850, 200), (350, -1850)]
-road('Rodovia anel (3 faixas, mao unica)', RING, 3, 0, 'freeway')
-# Exits and entries (one lane, one way)
-road('Saida norte -> Av. A', [(350, -1850), (500, -1900, 60), (500, YA_N)], 1, 0, 'ramp')
-road('Entrada norte (Rua x=2300)', [(2300, YA_N), (2300, -1910, 50), (2450, -1850)], 1, 0, 'ramp')
-road('Saida leste -> rotatoria', [(2700, -2100), (2600, -2230, 60), (2550, -2410)], 1, 0, 'ramp')
-road('Entrada leste (rotatoria)', [(2550, -2490), (2590, -2570, 40), (2700, -2600)], 1, 0, 'ramp')
-road('Saida sul -> Rua x=1400', [(1700, -2850), (1430, -2790, 60), (1400 + H_1400, -2700, 40), (1400 + H_1400, Y_C)], 1, 0, 'ramp')
-road('Entrada oeste (Av. C)', [(500, Y_C), (250, -2610, 60), (130, -2560, 50), (100, -2450)], 1, 0, 'ramp')
+# The ring freeway: one way, clockwise (north side eastbound), 3 lanes; its exits and entries on the right (inside).
+# Like a real freeway: an exit leaves from a deceleration lane (a 4th lane on the right, 250 m before it), an entry comes
+# in on an acceleration lane (a 4th lane for 180 m after it, which then ends: a zipper), never in the middle lanes. And a
+# work zone on the south side: down to 2 lanes for 500 m (the right one ends: another zipper)
+RING = [(1200, -1850), (2450, -1850), (2700, -1850, 150), (2700, -2100), (2700, -2600), (2700, -2850, 150),
+        (1700, -2850), (100, -2850, 150), (100, -2450), (100, -1850, 150), (1200, -1850)]
+AUX = 2 * LANE                   # the 4th lane's centre from a 3-lane carriageway's centre line
+# (lanes, shift of the lanes' middle to the right, from, to): from/to a point on the ring and metres before/after it
+RING_PROFILE = [
+    (4, LANE / 2, (420, -1850), -250, 0),      # deceleration lane, north exit
+    (4, LANE / 2, (2380, -1850), 0, 180),      # acceleration lane, north entry
+    (4, LANE / 2, (2700, -2150), -250, 0),     # deceleration lane, east exit
+    (4, LANE / 2, (2700, -2600), 0, 150),      # acceleration lane, east entry
+    (4, LANE / 2, (1700, -2850), -250, 0),     # deceleration lane, south exit
+    (2, -LANE / 2, (1300, -2850), 0, 500),     # work zone: the right lane closed (x 1300 -> 800)
+    (4, LANE / 2, (100, -2450), 0, 180),       # acceleration lane, west entry
+]
+road('Rodovia anel (3 faixas, mao unica)', RING, 3, 0, 'freeway', profile=RING_PROFILE)
+# Exits and entries (one lane, one way): along the 4th lane (AUX m right of the ring's centre line) for 30 m and more,
+# then round a corner away (a corner's arc ends 30 m before a kept point: see expand)
+E, S, W, N = (1, 0), (0, -1), (-1, 0), (0, 1)
+road('Saida norte -> Av. A', [(420, -1850), (450, -1850 - AUX), (540, -1850 - AUX, 35), (540, -1990, 30), (500, -2040, 30), (500, YA_N)],
+     1, 0, 'ramp', start_side=(AUX, E))
+road('Entrada norte (Rua x=2300)', [(2300, YA_N), (2300, -1850 - AUX, 30), (2360, -1850 - AUX), (2380, -1850)], 1, 0, 'ramp',
+     end_side=(AUX, E))
+road('Saida leste -> rotatoria', [(2700, -2150), (2700 - AUX, -2180), (2700 - AUX, -2250, 40), (2550, -2410)], 1, 0, 'ramp',
+     start_side=(AUX, S))
+road('Entrada leste (rotatoria)', [(2550, -2490), (2700 - AUX, -2510, 40), (2700 - AUX, -2570), (2700, -2600)], 1, 0, 'ramp',
+     end_side=(AUX, S))
+road('Saida sul -> Rua x=1400', [(1700, -2850), (1670, -2850 + AUX), (1440, -2850 + AUX, 50), (1400 + H_1400, -2740, 30), (1400 + H_1400, Y_C)],
+     1, 0, 'ramp', start_side=(AUX, W))
+road('Entrada oeste (Av. C)', [(500, Y_C), (250, -2610, 60), (100 + AUX, -2570, 40), (100 + AUX, -2480), (100, -2450)], 1, 0, 'ramp',
+     end_side=(AUX, N))
 # The roundabout: one lane, counter-clockwise; arms north (the exit), south (the entry), west (to Rua x=2300)
 RC, RR = (2550, -2450), 40.0
 road('Rotatoria', [(2590, -2450), (2550, -2410), (2510, -2450), (2550, -2490), (2590, -2450)], 1, 0, 'round')
@@ -269,6 +295,71 @@ def cross_points():
                             break
 
 
+def along(line, p):
+    """How far along the line (m) the point nearest p is"""
+    best, s_best, s = 1e18, 0.0, 0.0
+    for a, b in zip(line, line[1:]):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        l2 = dx * dx + dy * dy or 1e-9
+        t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2))
+        d = math.hypot(a[0] + dx * t - p[0], a[1] + dy * t - p[1])
+        if d < best:
+            best, s_best = d, s + t * math.sqrt(l2)
+        s += math.sqrt(l2)
+    return s_best
+
+
+def apply_profile(r):
+    """A road's stretches with other lanes: a kept point (a node) where each starts and ends; r['stretches'] = (from m,
+    to m, lanes, shift)"""
+    r['stretches'] = []
+    for lanes, shift, at, before, after in r['profile']:
+        s_at = along(r['line3'], at)
+        span = []
+        for s_mark in (s_at + before, s_at + after):
+            line, s = r['line3'], 0.0
+            for i in range(len(line) - 1):
+                seg = math.dist(line[i][:2], line[i + 1][:2])
+                if s + seg >= s_mark - 1e-6:
+                    w = (s_mark - s) / max(seg, 1e-9)
+                    pt = (line[i][0] + (line[i + 1][0] - line[i][0]) * w, line[i][1] + (line[i + 1][1] - line[i][1]) * w, True)
+                    if math.dist(pt[:2], line[i][:2]) < 0.5:
+                        line[i] = (line[i][0], line[i][1], True)
+                    elif math.dist(pt[:2], line[i + 1][:2]) < 0.5:
+                        line[i + 1] = (line[i + 1][0], line[i + 1][1], True)
+                    else:
+                        line.insert(i + 1, pt)
+                    break
+                s += seg
+            span.append(s_mark)
+        r['stretches'].append((span[0], span[1], lanes, shift))
+
+
+def side_offset(r, pt):
+    """A ramp's lane at a node of its first / last span (see road's start_side / end_side): the world offset from the node
+    (None: on its own centre line)"""
+    line = r['line3']
+    kept = [i for i, q in enumerate(line) if q[2]]
+    total = sum(math.dist(line[i][:2], line[i + 1][:2]) for i in range(len(line) - 1))
+    s = along(line, pt)
+    for side, first in ((r['start_side'], True), (r['end_side'], False)):
+        if not side:
+            continue
+        dist, (dx, dy) = side
+        rx, ry = dy, -dx                                  # right of the joined road's way
+        if first:
+            s_end = sum(math.dist(line[i][:2], line[i + 1][:2]) for i in range(kept[1]))
+            if s <= s_end + 0.01:
+                w = 1.0 - s / max(s_end, 1e-6)
+                return (rx * dist * w, ry * dist * w)
+        else:
+            s_start = sum(math.dist(line[i][:2], line[i + 1][:2]) for i in range(kept[-2]))
+            if s >= s_start - 0.01:
+                w = (s - s_start) / max(total - s_start, 1e-6)
+                return (rx * dist * w, ry * dist * w)
+    return None
+
+
 def build():
     key = lambda p: (round(p[0], 2), round(p[1], 2))  # noqa: E731
     nodes = {}                  # key -> dict(x, y, idx)
@@ -277,6 +368,8 @@ def build():
     for r in ROADS:
         r['line3'] = round_arc(r['pts']) if r['kind'] == 'round' else expand(r)
     cross_points()
+    for r in ROADS:
+        apply_profile(r)
     for r in ROADS:
         line = r['line3']
         pts = sample(line, SPACING[r['kind']])
@@ -288,13 +381,27 @@ def build():
             if k not in nodes:
                 nodes[k] = {'x': p[0], 'y': p[1], 'idx': len(order)}
                 order.append(k)
-        for p, q in zip(pts, pts[1:]):
+        for i, (p, q) in enumerate(zip(pts, pts[1:])):
             a, b = key(p), key(q)
             pair = (a, b) if a < b else (b, a)
             if pair in links:
                 raise SystemExit('two roads on the same piece: %s %s (%s)' % (a, b, r['name']))
-            fwd, back = (r['fwd'], r['back']) if pair == (a, b) else (r['back'], r['fwd'])
-            links[pair] = {'a': pair[0], 'b': pair[1], 'fwd': fwd, 'back': back, 'kind': r['kind'], 'road': r['name']}
+            # its lanes (in a stretch with other lanes: by where its middle is) and where they are at each end
+            lanes_fwd, shift = r['fwd'], 0.0
+            mid = along(line, ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2))
+            for s0, s1, lanes, sh in r['stretches']:
+                if s0 <= mid <= s1:
+                    lanes_fwd, shift = lanes, sh
+            L = math.dist(p, q) or 1.0
+            rx, ry = (q[1] - p[1]) / L, -(q[0] - p[0]) / L
+            off = {a: (rx * shift, ry * shift), b: (rx * shift, ry * shift)}
+            for k, pt in ((a, p), (b, q)):
+                side = side_offset(r, pt)
+                if side:
+                    off[k] = side
+            fwd, back = (lanes_fwd, r['back']) if pair == (a, b) else (r['back'], lanes_fwd)
+            links[pair] = {'a': pair[0], 'b': pair[1], 'fwd': fwd, 'back': back, 'kind': r['kind'], 'road': r['name'],
+                           'off': off}
     adj = defaultdict(list)
     for pair in links:
         adj[pair[0]].append(pair[1])
@@ -359,7 +466,8 @@ def install(nodes, order, links, adj, base, dst):
     navi_new = defaultdict(list)
     navi_addr = {}
     for pair, l in links.items():
-        P, X = nodes[l['other']], nodes[l['tnode']]
+        (px, py), (xx, xy) = lane_line(l, nodes)
+        P, X = {'x': px, 'y': py}, {'x': xx, 'y': xy}
         mx, my = (P['x'] + X['x']) / 2, (P['y'] + X['y']) / 2
         a = area_of(mx, my)
         if room.get(a, 0) <= 0:
@@ -424,6 +532,14 @@ def install(nodes, order, links, adj, base, dst):
 
 # --- What the mod draws, the JSON, the map -------------------------------------------------------------------------
 
+def lane_line(l, nodes):
+    """The link's lane line (the navi's), from its other node to its own node: the node line moved sideways by the shifts
+    (m right of the way to its node: a ramp onto a freeway's outer lane, a 4-lane stretch lined up with the 3 lanes)"""
+    P, X = nodes[l['other']], nodes[l['tnode']]
+    (opx, opy), (oxx, oxy) = l['off'][l['other']], l['off'][l['tnode']]
+    return (P['x'] + opx, P['y'] + opy), (X['x'] + oxx, X['y'] + oxy)
+
+
 def lane_edges(l, nodes):
     """The asphalt's left and right edge offsets from the navi's line (m, > 0 right of the way to its node), and the
     lane dividers"""
@@ -452,7 +568,8 @@ def outputs(nodes, order, links, adj, lit, addr):
         js['roads'].append({'name': r['name'], 'kind': r['kind'], 'lanes_along': r['fwd'], 'lanes_against': r['back'],
                             'points': [[round(p[0], 1), round(p[1], 1)] for p in r['line']]})
     for pair, l in links.items():
-        P, X = nodes[l['other']], nodes[l['tnode']]
+        (px, py), (xx, xy) = lane_line(l, nodes)
+        P, X = {'x': px, 'y': py}, {'x': xx, 'y': xy}
         dx, dy = X['x'] - P['x'], X['y'] - P['y']
         L = math.hypot(dx, dy) or 1.0
         ux, uy = dx / L, dy / L
@@ -496,7 +613,8 @@ def draw_map(nodes, links, adj, lit, jid, path):
     ax.set_facecolor('#d9d9d6')
     colours = {'freeway': '#3b3f46', 'avenue': '#4a4f57', 'street': '#5a5f66', 'ramp': '#3b3f46', 'rural': '#6a5f50', 'round': '#5a5f66'}
     for pair, l in links.items():
-        P, X = nodes[l['other']], nodes[l['tnode']]
+        (px, py), (xx, xy) = lane_line(l, nodes)
+        P, X = {'x': px, 'y': py}, {'x': xx, 'y': xy}
         dx, dy = X['x'] - P['x'], X['y'] - P['y']
         L = math.hypot(dx, dy) or 1.0
         ux, uy, rx, ry = dx / L, dy / L, dy / L, -dx / L

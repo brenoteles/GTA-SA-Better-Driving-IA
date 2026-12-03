@@ -68,10 +68,38 @@ static const ScCar scQueue[] = {
     { 1360.0f, -2144.0f, -1.0f, 0.0f, 1, 13.0f,  850.0f, -2144.0f },
     { 1370.0f, -2144.0f, -1.0f, 0.0f, 0, 14.0f,  850.0f, -2144.0f, 5.0f },
 };
+// The ring freeway's south side, westbound, 3 lanes into the work zone (x 1300 -> 800: the right lane closed): the cars
+// in the right lane merge one by one into the gaps the middle lane leaves them (zipper)
+static const ScCar scZipper[] = {
+    { 1650.0f, -2850.0f, -1.0f, 0.0f, 0, 22.0f, 500.0f, -2850.0f },
+    { 1640.0f, -2850.0f, -1.0f, 0.0f, 1, 22.0f, 500.0f, -2850.0f },
+    { 1630.0f, -2850.0f, -1.0f, 0.0f, 2, 22.0f, 500.0f, -2850.0f },
+    { 1590.0f, -2850.0f, -1.0f, 0.0f, 2, 20.0f, 500.0f, -2850.0f },
+    { 1580.0f, -2850.0f, -1.0f, 0.0f, 1, 21.0f, 500.0f, -2850.0f },
+    { 1560.0f, -2850.0f, -1.0f, 0.0f, 0, 23.0f, 500.0f, -2850.0f },
+    { 1520.0f, -2850.0f, -1.0f, 0.0f, 2, 19.0f, 500.0f, -2850.0f },
+    { 1500.0f, -2850.0f, -1.0f, 0.0f, 1, 22.0f, 500.0f, -2850.0f },
+    { 1470.0f, -2850.0f, -1.0f, 0.0f, 0, 22.0f, 500.0f, -2850.0f },
+    { 1450.0f, -2850.0f, -1.0f, 0.0f, 2, 20.0f, 500.0f, -2850.0f },
+};
+// The east entry: cars from the roundabout onto the ring (southbound, 3 lanes) on its acceleration lane, which ends
+// 150 m on (a zipper on the bend), with the freeway's own traffic coming down beside them
+static const ScCar scRamp[] = {
+    { 2700.0f, -2420.0f, 0.0f, -1.0f, 0, 24.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2440.0f, 0.0f, -1.0f, 1, 24.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2460.0f, 0.0f, -1.0f, 2, 23.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2380.0f, 0.0f, -1.0f, 2, 25.0f, 2400.0f, -2850.0f },
+    { 2700.0f, -2350.0f, 0.0f, -1.0f, 1, 25.0f, 2400.0f, -2850.0f },
+    { 2600.0f, -2497.0f, 0.99f, -0.14f, 0, 14.0f, 2400.0f, -2850.0f },
+    { 2570.0f, -2493.0f, 0.99f, -0.14f, 0, 13.0f, 2400.0f, -2850.0f, 1.5f },
+    { 2600.0f, -2497.0f, 0.99f, -0.14f, 0, 14.0f, 2400.0f, -2850.0f, 4.0f },
+};
 static const Scenario scenarios[] = {
     { "retorno_j8", "J8: fim da Av. B (retorno, conversoes, cruzamento)", 560.0f, -2350.0f, 60, scJ8, (int)std::size(scJ8) },
     { "parado", "Carro parado na faixa (Av. A)", 980.0f, -2156.0f, 45, scParked, (int)std::size(scParked) },
     { "fila", "Fila no semaforo (Av. A x Rua 1100)", 1180.0f, -2144.0f, 55, scQueue, (int)std::size(scQueue) },
+    { "ziper", "Obras na rodovia: 3 -> 2 faixas (ziper)", 1100.0f, -2850.0f, 50, scZipper, (int)std::size(scZipper) },
+    { "rampa", "Entrada leste na rodovia (faixa de aceleracao)", 2680.0f, -2600.0f, 40, scRamp, (int)std::size(scRamp) },
 };
 static constexpr int NUM_SCENARIOS = (int)std::size(scenarios);
 static const int scModels[] = { 426, 405, 400, 445, 410, 421, 439, 466, 492, 540, 547, 551, 560, 579, 402, 415, 413, 482 };
