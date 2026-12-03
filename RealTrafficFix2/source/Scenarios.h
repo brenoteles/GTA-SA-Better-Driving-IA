@@ -170,7 +170,7 @@ static void ScSpawn(ScRunCar& rc, const ScCar& c, int index) {
     for (int k = 0; k < n && model < 0; k++) {
         const int m = scModels[(index * 7 + sc.rep * 3 + k) % n];
         if (Command<COMMAND_HAS_MODEL_LOADED>(m)) model = m;
-        else Command<COMMAND_REQUEST_MODEL>(m);
+        else if (k == 0) Command<COMMAND_REQUEST_MODEL>(m);
     }
     if (model < 0 || !Command<COMMAND_HAS_MODEL_LOADED>(7)) { Command<COMMAND_REQUEST_MODEL>(7); return; }
     rc.spawned = true;
@@ -329,7 +329,9 @@ static bool UpdateSuite(CPlayerPed* player, unsigned int now) {
         Command<COMMAND_SET_FIXED_CAMERA_POSITION>(s.cx, s.cy - 95.0f, z + 75.0f, 0.0f, 0.0f, 0.0f);
         Command<COMMAND_POINT_CAMERA_AT_POINT>(s.cx, s.cy, z, 2);
         Command<COMMAND_LOAD_SCENE>(s.cx, s.cy, z);
-        for (int m : scModels) Command<COMMAND_REQUEST_MODEL>(m);
+        // only this run's models, let go at its end (all 18 kept loaded as the script's, the game was closed from outside
+        // after a few minutes: Proper Streaming's helper process watches the streaming memory)
+        for (int i = 0; i < s.numCars; i++) Command<COMMAND_REQUEST_MODEL>(scModels[(i * 7 + sc.rep * 3) % (int)std::size(scModels)]);
         Command<COMMAND_REQUEST_MODEL>(7);
         sc.seed = 1000u * (suiteList[sc.listPos] + 1) + sc.rep;
         for (ScRunCar& rc : sc.cars) rc = ScRunCar();
@@ -418,7 +420,11 @@ static bool UpdateSuite(CPlayerPed* player, unsigned int now) {
         return false;
     }
     case ScState::END:
-        if (now - sc.phaseAt > 1500) sc.phase = ScState::NEXT;
+        if (now - sc.phaseAt > 1500) {
+            for (int m : scModels) Command<COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED>(m);
+            Command<COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED>(7);
+            sc.phase = ScState::NEXT;
+        }
         return false;
     }
     return false;

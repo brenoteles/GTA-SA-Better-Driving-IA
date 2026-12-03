@@ -45,6 +45,7 @@ DRIVERS = {'calmo': 'calm', 'seguro': 'safe', 'normal': 'normal', 'rapido': 'fas
 DEFAULT_XLSX = os.path.join(os.path.expanduser('~'), 'Desktop', 'RealTrafficFix_Testes.xlsx')
 
 SCENARIO_KEYS = ''  # --scenarios
+SCENARIO_REPEATS = ''  # --repeats
 SCENARIOS = {
     'Viagem Grove Street -> Bayside': {'Scenario': 'route', 'HighwayOnly': '0', 'Route': 'Grove Street'},
     'Viagem Bayside -> LS Centro (estacionar)': {'Scenario': 'route', 'HighwayOnly': '0', 'Route': 'Bayside -> LS'},
@@ -409,7 +410,7 @@ class App:
                         f'StopOnOscillation = {int(self.stoposc.get())}', f'CarModel = {self.car.get()}', 'MaxLocations = 20',
                         f'HighwayOnly = {sc["HighwayOnly"]}', f'Scenario = {sc["Scenario"]}', f'Route = {sc.get("Route", "")}', f'RouteMaxMinutes = {self.maxmin.get()}',
                         f'NoPeds = {int(self.nopeds.get())}', f'NoTraffic = {int(self.notraffic.get())}', f'Race = {int(self.race.get())}', f'TripCars = {2 if self.twocars.get() or self.race.get() else 1}', f'TripProfile = {DRIVERS[self.driver.get()]}', 'ExitWhenDone = 1',
-                        f'Scenarios = {SCENARIO_KEYS or sc.get("Scenarios", "")}', f'Repeats = {sc.get("Repeats", "3")}']
+                        f'Scenarios = {SCENARIO_KEYS or sc.get("Scenarios", "")}', f'Repeats = {SCENARIO_REPEATS or sc.get("Repeats", "3")}']
             with open(AUTOTEST_INI, 'w', encoding='ascii', newline='') as f:
                 f.write('\r\n'.join(autotest) + '\r\n')
             self.set_nopause(True)
@@ -551,6 +552,8 @@ if __name__ == '__main__':
                 app.scenario.set(name)
     if '--scenarios' in sys.argv:  # the suite: only these scenarios (keys in Scenarios.h, comma separated)
         SCENARIO_KEYS = sys.argv[sys.argv.index('--scenarios') + 1]
+    if '--repeats' in sys.argv:  # the suite: runs of each scenario
+        SCENARIO_REPEATS = sys.argv[sys.argv.index('--repeats') + 1]
     if '--notraffic' in sys.argv:  # only the test car
         app.notraffic.set(True)
     if '--race' in sys.argv:  # the player in a second car, beside the AI, racing it

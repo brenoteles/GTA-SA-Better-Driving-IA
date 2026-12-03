@@ -417,7 +417,11 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
         // across at 0.9 g)
         if (std::abs(laneGeo - x.brainLane) > 0.7f) {
             if (!x.brainLaneOffSince) x.brainLaneOffSince = now;
-            if (now - x.brainLaneOffSince > 1000 || now - x.brainSince < 2000) { x.brainLane = laneNow; x.brainLaneOffSince = 0; }
+            // (two lanes off at once: the line's lanes moved, not the car: out of a U-turn into the outer lane)
+            if (now - x.brainLaneOffSince > 1000 || now - x.brainSince < 2000 || std::abs(laneGeo - x.brainLane) > 1.5f) {
+                x.brainLane = laneNow;
+                x.brainLaneOffSince = 0;
+            }
         }
         else x.brainLaneOffSince = 0;
         if (x.laneState != LANE_KEEP) x.laneState = LANE_KEEP;
@@ -491,8 +495,10 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
         if (latNow > 0.8f * GRAVITY && e.v > 8.0f && dumps < 40 && now - dumpedAt[veh] > 5000) {
             dumpedAt[veh] = now;
             dumps++;
-            lg << Format("Brain hard turn: veh %d at (%.1f, %.1f) %.1f m/s, lateral %.1f m/s2, allowed %.1f, route curve %.1f, lane %d/%d, intent:",
-                CPools::GetVehicleRef(veh), me.pos.x, me.pos.y, e.v, latNow, vAllowed, x.curveSpeed, x.brainLane, lanes);
+            lg << Format("Brain hard turn: veh %d at (%.1f, %.1f) %.1f m/s, lateral %.1f m/s2, allowed %.1f, route curve %.1f, lane %d/%d, seen %d (%.0f, %.0f), path %d: (%.0f, %.0f) (%.0f, %.0f) (%.0f, %.0f) ok %d%d, intent:",
+                CPools::GetVehicleRef(veh), me.pos.x, me.pos.y, e.v, latNow, vAllowed, x.curveSpeed, x.brainLane, lanes, x.seenCount,
+                0.0f, 0.0f, x.pathCount, x.path[0].x, x.path[0].y, x.path[1].x, x.path[1].y, x.path[2].x, x.path[2].y,
+                x.pathLinkOk[0] ? 1 : 0, x.pathLinkOk[1] ? 1 : 0);
             for (int k = 0; k < std::min(N, 16); k++) lg << Format(" (%.1f,%.1f)", P[k].x, P[k].y);
             lg << "\n";
         }

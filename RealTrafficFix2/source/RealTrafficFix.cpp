@@ -392,6 +392,11 @@ public:
     CCarPathLink* pathLink[MAX_LOOKAHEAD_NODES];
     CVector2D pathLinkDir[MAX_LOOKAHEAD_NODES];      // the link's own direction, along the travel (lanes are across it)
     unsigned char pathLanes[MAX_LOOKAHEAD_NODES];    // lanes in the travel direction
+    // The links it came along (the last 6 seen on its path): the game moves on to the next node before the car gets
+    // there, two at a time near junctions, and the lane line started past the car (going into a U-turn: on its way back)
+    struct SeenLink { CVector2D start, end, pos, dir; float laneOffset; unsigned char lanes; };
+    SeenLink seenLinks[6];
+    int seenCount = 0, seenHead = 0;
     int limitingNode = -1;
 
     // Brain.h (the traffic AI redone): its plan, published for the others
@@ -715,6 +720,27 @@ static void ModuleOf(DWORD addr, char* name, size_t size, DWORD& offset) {
 }
 static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep) {
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    // C++ exceptions (the first 10, caught or not: one not caught ends the game through abort() without a word)
+    static volatile long cppLogged = 0;
+    if (code == 0xE06D7363 && frameCounter > 0 && InterlockedIncrement(&cppLogged) <= 10) { // (once the game runs: skygfx throws some while loading)
+        FILE* f = nullptr;
+        if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
+            char mod[MAX_PATH];
+            DWORD off;
+            const DWORD at = reinterpret_cast<DWORD>(ep->ExceptionRecord->ExceptionAddress);
+            ModuleOf(at, mod, sizeof(mod), off);
+            fprintf(f, "C++ exception at %s+0x%lX, stage '%s', vehicle pool index %d, frame %u; callers:", mod, off,
+                const_cast<const char*>(wdStage), static_cast<int>(wdVeh), frameCounter);
+            void* frames[16];
+            const USHORT n = CaptureStackBackTrace(0, 16, frames, nullptr);
+            for (USHORT i = 0; i < n; i++) {
+                ModuleOf(reinterpret_cast<DWORD>(frames[i]), mod, sizeof(mod), off);
+                fprintf(f, " %s+0x%lX", mod, off);
+            }
+            fprintf(f, "\n");
+            fclose(f);
+        }
+    }
     const bool fatal = code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_STACK_OVERFLOW || code == EXCEPTION_ILLEGAL_INSTRUCTION ||
         code == EXCEPTION_INT_DIVIDE_BY_ZERO || code == EXCEPTION_PRIV_INSTRUCTION || code == 0xC0000409 /* stack buffer overrun */ ||
         code == 0xC0000374 /* heap corruption */;
@@ -759,6 +785,105 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep) {
         CloseHandle(h);
     }
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// TerminateProcess on this process: who called it (the game ended with exit code 1 in the scenario tests: no exception, no
+// exit(), nothing in any log). An inline hook on KERNELBASE's TerminateProcess (its hot-patch prologue), the caller and the
+// code addresses on the stack written to RealTrafficFix.crash.txt, then on to the real one
+typedef BOOL(WINAPI* TerminateProcessFn)(HANDLE, UINT);
+static TerminateProcessFn terminateOriginal = nullptr;
+static BOOL WINAPI TerminateProcessHook(HANDLE process, UINT code) {
+    if (process == GetCurrentProcess() || GetProcessId(process) == GetCurrentProcessId()) {
+        FILE* f = nullptr;
+        if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
+            char mod[MAX_PATH];
+            DWORD off;
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            fprintf(f, "%02d:%02d:%02d TerminateProcess(exit code %u), stage '%s', frame %u; callers:", t.wHour, t.wMinute, t.wSecond, code,
+                const_cast<const char*>(wdStage), frameCounter);
+            void* frames[24];
+            const USHORT n = CaptureStackBackTrace(0, 24, frames, nullptr);
+            for (USHORT i = 0; i < n; i++) {
+                ModuleOf(reinterpret_cast<DWORD>(frames[i]), mod, sizeof(mod), off);
+                fprintf(f, " %s+0x%lX", mod, off);
+            }
+            fprintf(f, "\n");
+            fclose(f);
+        }
+    }
+    return terminateOriginal(process, code);
+}
+// ntdll's NtTerminateProcess too (a crash handler can end the game through it, past KERNELBASE)
+typedef LONG(NTAPI* NtTerminateProcessFn)(HANDLE, LONG);
+static NtTerminateProcessFn ntTerminateOriginal = nullptr;
+static LONG NTAPI NtTerminateProcessHook(HANDLE process, LONG code) {
+    static volatile long logged = 0;
+    if ((process == GetCurrentProcess() || process == nullptr) && InterlockedIncrement(&logged) <= 4) {
+        FILE* f = nullptr;
+        if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
+            char mod[MAX_PATH];
+            DWORD off;
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            fprintf(f, "%02d:%02d:%02d NtTerminateProcess(%s, 0x%lX), stage '%s', frame %u; callers:", t.wHour, t.wMinute, t.wSecond,
+                process ? "self" : "other threads", static_cast<unsigned long>(code), const_cast<const char*>(wdStage), frameCounter);
+            void* frames[24];
+            const USHORT n = CaptureStackBackTrace(0, 24, frames, nullptr);
+            for (USHORT i = 0; i < n; i++) {
+                ModuleOf(reinterpret_cast<DWORD>(frames[i]), mod, sizeof(mod), off);
+                fprintf(f, " %s+0x%lX", mod, off);
+            }
+            fprintf(f, "\n");
+            fclose(f);
+        }
+    }
+    return ntTerminateOriginal(process, code);
+}
+static void HookNtTerminateProcess() {
+    HMODULE nt = GetModuleHandleA("ntdll.dll");
+    BYTE* fn = nt ? reinterpret_cast<BYTE*>(GetProcAddress(nt, "NtTerminateProcess")) : nullptr;
+    if (!fn || fn[0] != 0xB8) return; // mov eax, <syscall number>
+    BYTE* tramp = static_cast<BYTE*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!tramp) return;
+    memcpy(tramp, fn, 5);
+    tramp[5] = 0xE9;
+    *reinterpret_cast<DWORD*>(tramp + 6) = reinterpret_cast<DWORD>(fn + 5) - reinterpret_cast<DWORD>(tramp + 10);
+    ntTerminateOriginal = reinterpret_cast<NtTerminateProcessFn>(tramp);
+    DWORD old;
+    VirtualProtect(fn, 5, PAGE_EXECUTE_READWRITE, &old);
+    fn[0] = 0xE9;
+    *reinterpret_cast<DWORD*>(fn + 1) = reinterpret_cast<DWORD>(&NtTerminateProcessHook) - reinterpret_cast<DWORD>(fn + 5);
+    VirtualProtect(fn, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), fn, 5);
+}
+
+static void HookTerminateProcess() {
+    HookNtTerminateProcess();
+    HMODULE kb = GetModuleHandleA("KERNELBASE.dll");
+    BYTE* fn = kb ? reinterpret_cast<BYTE*>(GetProcAddress(kb, "TerminateProcess")) : nullptr;
+    // mov edi, edi / push ebp / mov ebp, esp
+    {
+        FILE* f = nullptr;
+        if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
+            fprintf(f, "TerminateProcess at %p, first bytes %02X %02X %02X %02X %02X\n", fn, fn ? fn[0] : 0, fn ? fn[1] : 0, fn ? fn[2] : 0,
+                fn ? fn[3] : 0, fn ? fn[4] : 0);
+            fclose(f);
+        }
+    }
+    if (!fn || fn[0] != 0x8B || fn[1] != 0xFF || fn[2] != 0x55 || fn[3] != 0x8B || fn[4] != 0xEC) return;
+    BYTE* tramp = static_cast<BYTE*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!tramp) return;
+    memcpy(tramp, fn, 5);
+    tramp[5] = 0xE9;
+    *reinterpret_cast<DWORD*>(tramp + 6) = reinterpret_cast<DWORD>(fn + 5) - reinterpret_cast<DWORD>(tramp + 10);
+    terminateOriginal = reinterpret_cast<TerminateProcessFn>(tramp);
+    DWORD old;
+    VirtualProtect(fn, 5, PAGE_EXECUTE_READWRITE, &old);
+    fn[0] = 0xE9;
+    *reinterpret_cast<DWORD*>(fn + 1) = reinterpret_cast<DWORD>(&TerminateProcessHook) - reinterpret_cast<DWORD>(fn + 5);
+    VirtualProtect(fn, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), fn, 5);
 }
 
 static int debugVehiclesProcessed = 0;
@@ -2029,16 +2154,12 @@ static eLightColor SignalColor(const CNodeAddress& junction, int cycle) {
     return sub == 0 ? LIGHT_GREEN : (sub == 1 ? LIGHT_YELLOW : LIGHT_RED);
 }
 
-// A light on a link inside a joined junction (the median): green through its cycle's green, yellow and the 2 s added to
-// the all-red to clear the median; red for the last (normal) all-red, so nobody crosses the far carriageway as it opens
+// A light on a link inside a joined junction (the median): always green. Whoever is there came in through a stop line on
+// its green; who goes first in there is the drivers' business (already in the junction first). It used to follow the
+// link's own road's cycle: at J8 (Av. B ends, U-turns over the median of Rua x=500) the U-turners came in on Av. B's green
+// and met the median's red (Rua x=500's cycle), stopped in the median and the queue behind them stood in the junction
 static eLightColor SignalColorForLink(const CCarPathLink* link, const CNodeAddress& junction, int cycle) {
-    if (!signalInternalLinks.empty() && signalInternalLinks.count(link)) {
-        const JunctionSignal& sig = SignalOf(junction);
-        if ((sig.phase < 3 ? 1 : 2) != cycle) return LIGHT_RED;
-        const int sub = sig.phase % 3;
-        const float elapsed = (CTimer::m_snTimeInMilliseconds - sig.phaseStart) / 1000.0f;
-        return (sub < 2 || elapsed < 2.0f) ? LIGHT_GREEN : LIGHT_RED;
-    }
+    if (!signalInternalLinks.empty() && signalInternalLinks.count(link)) return LIGHT_GREEN;
     return SignalColor(junction, cycle);
 }
 
@@ -2960,6 +3081,18 @@ static void UpdateRouteLimits(CVehicle* veh, ExtendedData& xdata, float speed, f
     xdata.lightSpeed = 1000.0f;
     xdata.lightDist = 0.0f;
     xdata.lightColor = LIGHT_NONE;
+    // the links of the path as it was, remembered (see BuildLaneLine)
+    for (int i = 0; i + 1 < xdata.pathCount && i < 3; i++) {
+        if (!xdata.pathLinkOk[i]) continue;
+        const CVector2D a = xdata.path[i].To2D(), b = xdata.path[i + 1].To2D();
+        bool known = false;
+        for (int k = 0; k < xdata.seenCount && !known; k++)
+            known = (xdata.seenLinks[k].start - a).Magnitude() < 0.5f && (xdata.seenLinks[k].end - b).Magnitude() < 0.5f;
+        if (known) continue;
+        xdata.seenLinks[xdata.seenHead] = { a, b, xdata.pathLinkPos[i], xdata.pathLinkDir[i], xdata.pathLaneOffset[i], xdata.pathLanes[i] };
+        xdata.seenHead = (xdata.seenHead + 1) % 6;
+        xdata.seenCount = std::min(xdata.seenCount + 1, 6);
+    }
     xdata.pathCount = 0;
     xdata.limitingNode = -1;
     xdata.lineCount = 0;
@@ -3831,39 +3964,79 @@ static void BuildLaneLine(const ExtendedData& xdata, float laneF, LaneLine& line
     int m = 0;
     CVector2D prevPos, prevDir;
     bool have = false;
-    for (int i = 0; i + 1 < xdata.pathCount && i < MAX_LOOKAHEAD_NODES; i++) {
-        if (!xdata.pathLinkOk[i]) {
-            if (have) break;
-            continue;
-        }
-        const CVector2D& d = xdata.pathLinkDir[i];
-        const float lane = std::clamp(laneF, -0.5f, xdata.pathLanes[i] - 0.5f);
-        const CVector2D pos = xdata.pathLinkPos[i] + CVector2D(d.y, -d.x) * ((xdata.pathLaneOffset[i] + lane) * LANE_WIDTH);
-        // where the node is along this lane line
-        auto at = [&](int node) { return pos + d * CVector2D::Dot(xdata.path[node].To2D() - pos, d); };
+    // one link: its lane line (through pos along d), from the node at 'start' to the node at 'end'
+    auto addLink = [&](CVector2D linkPos, const CVector2D& d, float laneOffset, int lanes, const CVector2D& start, const CVector2D& end, bool last) {
+        const float lane = std::clamp(laneF, -0.5f, lanes - 0.5f);
+        const CVector2D pos = linkPos + CVector2D(d.y, -d.x) * ((laneOffset + lane) * LANE_WIDTH);
+        // where a node is along this lane line
+        auto at = [&](const CVector2D& node) { return pos + d * CVector2D::Dot(node - pos, d); };
         if (!have) {
-            // The link behind the car is rarely known: the line starts 30 m before the first known link's start node (it
-            // started in front of the car: test 164321)
-            v[m++] = at(i) - d * 30.0f;
+            // the line starts 30 m before the first known link's start node (it started in front of the car: test 164321)
+            v[m++] = at(start) - d * 30.0f;
             have = true;
         }
         else {
             const float cr = CVector2D::Cross(prevDir, d);
-            CVector2D corner = (at(i) + (prevPos + prevDir * CVector2D::Dot(xdata.path[i].To2D() - prevPos, prevDir))) * 0.5f;
+            CVector2D corner = (at(start) + (prevPos + prevDir * CVector2D::Dot(start - prevPos, prevDir))) * 0.5f;
             if (std::abs(cr) > 0.1f) {
                 const float t = CVector2D::Cross(pos - prevPos, d) / cr;
                 const CVector2D c = prevPos + prevDir * t;
-                if ((c - xdata.path[i].To2D()).Magnitude() < 30.0f) corner = c;
+                if ((c - start).Magnitude() < 30.0f) corner = c;
             }
             if ((corner - v[m - 1]).Magnitude() > 0.5f) v[m++] = corner;
         }
         prevPos = pos;
         prevDir = d;
-        if (i + 2 >= xdata.pathCount || i + 1 >= MAX_LOOKAHEAD_NODES || !xdata.pathLinkOk[i + 1]) {
-            const CVector2D end = at(i + 1);
-            if ((end - v[m - 1]).Magnitude() > 0.5f) v[m++] = end;
+        if (last) {
+            const CVector2D e = at(end);
+            if ((e - v[m - 1]).Magnitude() > 0.5f) v[m++] = e;
+        }
+    };
+    // Up to two links it came along before path[0], remembered: the line starts there (it started past the car)
+    int backIdx[2], nBack = 0;
+    if (xdata.pathCount >= 2 && xdata.pathLinkOk[0]) {
+        CVector2D at = xdata.path[0].To2D(), notFrom = xdata.path[1].To2D();
+        while (nBack < 2) {
+            int found = -1;
+            for (int k = 0; k < xdata.seenCount && found < 0; k++) {
+                const auto& l = xdata.seenLinks[k];
+                if ((l.end - at).Magnitude() < 1.0f && (l.start - notFrom).Magnitude() > 1.0f) found = k;
+            }
+            if (found < 0) break;
+            backIdx[nBack++] = found;
+            notFrom = at;
+            at = xdata.seenLinks[found].start;
         }
     }
+    for (int b = nBack - 1; b >= 0; b--) {
+        const auto& l = xdata.seenLinks[backIdx[b]];
+        addLink(l.pos, l.dir, l.laneOffset, l.lanes, l.start, l.end, false);
+    }
+    const bool useBack = nBack > 0;
+    const CVector2D backDir = useBack ? xdata.seenLinks[backIdx[0]].dir : CVector2D(0.0f, 0.0f);
+    // A U-turn over a short link (under 25 m, the road after it going back the way the one before came): out into the
+    // outer lane after it (inner lane to inner lane over J8's median was a U 8 m wide: no car turns that tight, they all
+    // swung wide, off the paths the others expected, and ran into each other)
+    const int links = std::min(xdata.pathCount - 1, MAX_LOOKAHEAD_NODES);
+    int uLink = -1;
+    for (int i = 0; i + 1 < links && uLink < 0; i++) {
+        const bool prevOk = i > 0 ? xdata.pathLinkOk[i - 1] : useBack;
+        const CVector2D prevDir = i > 0 ? xdata.pathLinkDir[i - 1] : backDir;
+        if (prevOk && xdata.pathLinkOk[i] && xdata.pathLinkOk[i + 1] && (xdata.path[i + 1] - xdata.path[i]).Magnitude2D() < 25.0f &&
+            CVector2D::Dot(prevDir, xdata.pathLinkDir[i + 1]) < -0.8f) uLink = i;
+    }
+    const float laneIn = laneF;
+    for (int i = 0; i < links; i++) {
+        if (!xdata.pathLinkOk[i]) {
+            if (have) break;
+            continue;
+        }
+        const bool last = i + 1 >= links || !xdata.pathLinkOk[i + 1];
+        laneF = uLink >= 0 && i > uLink ? xdata.pathLanes[i] - 1.0f : laneIn;
+        addLink(xdata.pathLinkPos[i], xdata.pathLinkDir[i], xdata.pathLaneOffset[i], xdata.pathLanes[i], xdata.path[i].To2D(),
+            xdata.path[i + 1].To2D(), last);
+    }
+    laneF = laneIn;
     line.n = 0;
     if (m < 2) return;
     auto add = [&](const CVector2D& pt) {
@@ -5368,7 +5541,25 @@ public:
         wdPath = dir + "RealTrafficFix.watchdog.txt";
         CreateThread(nullptr, 0, WatchdogThread, nullptr, 0, nullptr);
         crashPath = dir + "RealTrafficFix.crash";
-        AddVectoredExceptionHandler(0, CrashHandler);
+        AddVectoredExceptionHandler(1, CrashHandler); // first: CrashInfo ends the game from its own handler
+        HookTerminateProcess();
+        std::set_terminate([] {
+            FILE* f = nullptr;
+            if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
+                fprintf(f, "std::terminate (an exception not caught), stage '%s', vehicle pool index %d, frame %u\n",
+                    const_cast<const char*>(wdStage), static_cast<int>(wdVeh), frameCounter);
+                fclose(f);
+            }
+            std::abort();
+        });
+        // and the exits nobody asked for: where the game ends from
+        atexit([] {
+            FILE* f = nullptr;
+            if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
+                fprintf(f, "exit, stage '%s', frame %u\n", const_cast<const char*>(wdStage), frameCounter);
+                fclose(f);
+            }
+        });
         townFile = dir + "RealTrafficFix.town.txt";
         learnedFile = dir + "RealTrafficFix.limits.txt"; // v2 measurement (the old .learned.txt values were inflated);
         if (cfgAdaptiveLimits) LoadLearnedLimits();
