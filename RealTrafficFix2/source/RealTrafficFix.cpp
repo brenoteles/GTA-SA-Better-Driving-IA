@@ -407,6 +407,7 @@ public:
     unsigned int brainSince = 0, brainLaneOffSince = 0, brainLaneTick = 0, brainLeftAt = 0, brainOffUntil = 0;
     int brainLeftLane = -1;           // the lane it last left (not back into it for a while)
     bool brainMustStop = false;       // a red light (or a yellow it stops for) ahead
+    bool brainMustMerge = false;      // its lane ends ahead: it has to get into the next one (the cars there let it in)
     bool brainLineOk = false;         // its intent is the road's lane (else straight on, the game steering)
     float brainNudge = 0.0f;          // m right of the lane centre, away from a car too close beside
     CVector2D intent[48];             // the path it will drive, every 3 m from where it is

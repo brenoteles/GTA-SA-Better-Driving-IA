@@ -667,6 +667,20 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
             }
         }
     }
+    // Zipper: a car ahead in the next lane whose lane ends, signalling into ours: let it in (follow it as the car ahead,
+    // a shorter headway). Only seen once it changed lanes, at 112 km/h the one behind ran into it as it came over at 59
+    for (const Agent& o : world) {
+        if (!o.brain || o.veh == veh || !o.x->brainMustMerge || now >= o.x->indicatorUntil) continue;
+        const CVector2D rel = o.pos - me.pos;
+        const float along = CVector2D::Dot(rel, me.fwd), across = CVector2D::Cross(me.fwd, rel); // across > 0: on our left
+        if (along < 0.0f || along > 80.0f || std::abs(across) < 2.5f || std::abs(across) > 8.5f || CVector2D::Dot(o.fwd, me.fwd) < 0.9f) continue;
+        if (o.x->indicator != (across < 0.0f ? -1 : 1)) continue; // (signalling our way: on our right, to its left)
+        const float gap = along - e.halfL - o.halfL;
+        if (gap < 0.5f) continue;                                // beside us: it waits for the gap behind
+        const float aZ = Idm(e.v, o.speed, gap, e.a, e.b, e.T * 0.6f, e.s0, e.vdes);
+        if (aZ < aCmd) { aCmd = aZ; lim = LIMIT_YIELD; }
+    }
+    if (lanes < 2) x.brainMustMerge = false;
     bool yielding = false;
     if (!windows.empty()) {
         float best = -e.bMax;
@@ -697,6 +711,7 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
             std::abs(x.turnDist - x.requiredDist) < 1.0f;
         const int need = routeNeed ? (x.requiredSide < 0 ? 0 : lanes - 1) : -1;
         const bool laneEnds = x.dropLanes > 0 && x.dropDist < prepDist && x.brainLane >= x.dropLanes;
+        x.brainMustMerge = laneEnds;
         const bool mandatory = (need >= 0 && need != x.brainLane) || laneEnds;
         const bool nearJunction = x.distToJunctionAhead < 30.0f || x.turnDist < 30.0f;
         if (((mandatory || blocked) && now - x.lastLaneChange > 3000) ||

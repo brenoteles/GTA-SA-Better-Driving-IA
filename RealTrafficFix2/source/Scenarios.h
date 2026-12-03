@@ -68,19 +68,19 @@ static const ScCar scQueue[] = {
     { 1360.0f, -2144.0f, -1.0f, 0.0f, 1, 13.0f,  850.0f, -2144.0f },
     { 1370.0f, -2144.0f, -1.0f, 0.0f, 0, 14.0f,  850.0f, -2144.0f, 5.0f },
 };
-// The ring freeway's south side, westbound, 3 lanes into the work zone (x 1300 -> 800: the right lane closed): the cars
+// The ring freeway's south side, westbound, 3 lanes into the work zone (x 1100 -> 600: the right lane closed): the cars
 // in the right lane merge one by one into the gaps the middle lane leaves them (zipper)
 static const ScCar scZipper[] = {
-    { 1650.0f, -2850.0f, -1.0f, 0.0f, 0, 22.0f, 500.0f, -2850.0f },
-    { 1640.0f, -2850.0f, -1.0f, 0.0f, 1, 22.0f, 500.0f, -2850.0f },
-    { 1630.0f, -2850.0f, -1.0f, 0.0f, 2, 22.0f, 500.0f, -2850.0f },
-    { 1590.0f, -2850.0f, -1.0f, 0.0f, 2, 20.0f, 500.0f, -2850.0f },
-    { 1580.0f, -2850.0f, -1.0f, 0.0f, 1, 21.0f, 500.0f, -2850.0f },
-    { 1560.0f, -2850.0f, -1.0f, 0.0f, 0, 23.0f, 500.0f, -2850.0f },
-    { 1520.0f, -2850.0f, -1.0f, 0.0f, 2, 19.0f, 500.0f, -2850.0f },
-    { 1500.0f, -2850.0f, -1.0f, 0.0f, 1, 22.0f, 500.0f, -2850.0f },
-    { 1470.0f, -2850.0f, -1.0f, 0.0f, 0, 22.0f, 500.0f, -2850.0f },
-    { 1450.0f, -2850.0f, -1.0f, 0.0f, 2, 20.0f, 500.0f, -2850.0f },
+    { 1400.0f, -2850.0f, -1.0f, 0.0f, 0, 22.0f, 350.0f, -2850.0f },
+    { 1390.0f, -2850.0f, -1.0f, 0.0f, 1, 22.0f, 350.0f, -2850.0f },
+    { 1380.0f, -2850.0f, -1.0f, 0.0f, 2, 22.0f, 350.0f, -2850.0f },
+    { 1340.0f, -2850.0f, -1.0f, 0.0f, 2, 20.0f, 350.0f, -2850.0f },
+    { 1330.0f, -2850.0f, -1.0f, 0.0f, 1, 21.0f, 350.0f, -2850.0f },
+    { 1310.0f, -2850.0f, -1.0f, 0.0f, 0, 23.0f, 350.0f, -2850.0f },
+    { 1270.0f, -2850.0f, -1.0f, 0.0f, 2, 19.0f, 350.0f, -2850.0f },
+    { 1250.0f, -2850.0f, -1.0f, 0.0f, 1, 22.0f, 350.0f, -2850.0f },
+    { 1220.0f, -2850.0f, -1.0f, 0.0f, 0, 22.0f, 350.0f, -2850.0f },
+    { 1200.0f, -2850.0f, -1.0f, 0.0f, 2, 20.0f, 350.0f, -2850.0f },
 };
 // The east entry: cars from the roundabout onto the ring (southbound, 3 lanes) on its acceleration lane, which ends
 // 150 m on (a zipper on the bend), with the freeway's own traffic coming down beside them
@@ -98,7 +98,7 @@ static const Scenario scenarios[] = {
     { "retorno_j8", "J8: fim da Av. B (retorno, conversoes, cruzamento)", 560.0f, -2350.0f, 60, scJ8, (int)std::size(scJ8) },
     { "parado", "Carro parado na faixa (Av. A)", 980.0f, -2156.0f, 45, scParked, (int)std::size(scParked) },
     { "fila", "Fila no semaforo (Av. A x Rua 1100)", 1180.0f, -2144.0f, 55, scQueue, (int)std::size(scQueue) },
-    { "ziper", "Obras na rodovia: 3 -> 2 faixas (ziper)", 1100.0f, -2850.0f, 50, scZipper, (int)std::size(scZipper) },
+    { "ziper", "Obras na rodovia: 3 -> 2 faixas (ziper)", 950.0f, -2850.0f, 50, scZipper, (int)std::size(scZipper) },
     { "rampa", "Entrada leste na rodovia (faixa de aceleracao)", 2680.0f, -2600.0f, 40, scRamp, (int)std::size(scRamp) },
 };
 static constexpr int NUM_SCENARIOS = (int)std::size(scenarios);
@@ -128,6 +128,8 @@ struct ScState {
     unsigned int seed = 1;
     int collisionsAtStart = 0, closeCalls = 0;
     std::map<std::pair<CVehicle*, CVehicle*>, unsigned int> close; // pairs within 0.5 m, last seen
+    CVector camLook, camDir;            // the following camera: where it looks, the cars' way (eased)
+    unsigned int playerMovedAt = 0;
 };
 static ScState sc;
 struct ScTotals { int runs = 0, passed = 0, collisions = 0, closeCalls = 0, laneChanges = 0, hardBrakes = 0, cars = 0, arrived = 0; float clearSum = 0.0f; };
@@ -201,17 +203,28 @@ static void ScSpawn(ScRunCar& rc, const ScCar& c, int index) {
         else if (k == 0) Command<COMMAND_REQUEST_MODEL>(m);
     }
     if (model < 0 || !Command<COMMAND_HAS_MODEL_LOADED>(7)) { Command<COMMAND_REQUEST_MODEL>(7); return; }
-    rc.spawned = true;
     CVector pos;
     CVector2D dir;
     ScCar v = c;
+    const unsigned int seedBefore = sc.seed;
     if (sc.rep > 0) { // the variations (run 1 as written)
         const float shift = (ScRandom() - 0.5f) * 8.0f;
         v.x += c.dx * shift;
         v.y += c.dy * shift;
         v.speed *= 0.9f + 0.2f * ScRandom();
     }
-    if (!ScPlace(v, pos, dir)) { rc.failed = true; out << Format("    car %d: no lane there\n", index); return; }
+    if (!ScPlace(v, pos, dir)) { rc.spawned = rc.failed = true; out << Format("    car %d: no lane there\n", index); return; }
+    // a car coming later: only on a free spot (one made on the ramp on top of the one before it)
+    if (c.delay > 0.0f) {
+        for (int i = 0; i < CPools::ms_pVehiclePool->m_nSize; i++) {
+            CVehicle* o = CPools::ms_pVehiclePool->GetAt(i);
+            if (o && (o->GetPosition() - pos).Magnitude2D() < 8.0f && std::abs(o->GetPosition().z - pos.z) < 5.0f) {
+                sc.seed = seedBefore; // (the same variation on the next try)
+                return;
+            }
+        }
+    }
+    rc.spawned = true;
     bool ground = false;
     const float gz = FindGroundZ({ pos.x, pos.y, pos.z + 3.0f }, &ground);
     Command<COMMAND_CLEAR_AREA>(pos.x, pos.y, pos.z, 3.0f, 0);
@@ -376,6 +389,9 @@ static bool UpdateSuite(CPlayerPed* player, unsigned int now) {
         Command<COMMAND_LOAD_ALL_MODELS_NOW>();
         sc.phase = ScState::RUN;
         sc.runStart = now;
+        sc.camLook = CVector(s.cx, s.cy, 2260.0f);
+        sc.camDir = CVector(0.0f, 1.0f, 0.0f);
+        sc.playerMovedAt = now;
         sc.collisionsAtStart = collisionCount;
         sc.closeCalls = 0;
         sc.close.clear();
@@ -418,6 +434,40 @@ static bool UpdateSuite(CPlayerPed* player, unsigned int now) {
                 rc.arrived = true;
                 rc.arriveTime = t;
                 ScRemove(rc);
+            }
+        }
+        // The camera follows them: the middle of the cars still on their way, from behind and above along their way, eased
+        // (a fixed camera lost them: on the freeway they drive a kilometre). The player, held in the air, goes along over
+        // them every second: the map and its collision load around the player
+        {
+            CVector sum(0.0f, 0.0f, 0.0f), dir(0.0f, 0.0f, 0.0f);
+            int n = 0;
+            for (int i = 0; i < s.numCars; i++) {
+                const ScRunCar& rc = sc.cars[i];
+                if (s.cars[i].parked || !rc.veh || CPools::GetVehicle(rc.handle) != rc.veh) continue;
+                sum += rc.veh->GetPosition();
+                dir += rc.veh->m_vecMoveSpeed.Magnitude() > 0.05f ? rc.veh->m_vecMoveSpeed * (1.0f / rc.veh->m_vecMoveSpeed.Magnitude())
+                                                                  : rc.veh->GetForward();
+                n++;
+            }
+            if (n > 0) {
+                const float dt = CTimer::ms_fTimeStep / GAME_SPEED_TO_MPS;
+                const CVector mid = sum * (1.0f / n);
+                sc.camLook += (mid - sc.camLook) * std::min(1.5f * dt, 1.0f);
+                dir.z = 0.0f;
+                if (dir.Magnitude() > 0.1f) {
+                    dir.Normalize();
+                    sc.camDir += (dir - sc.camDir) * std::min(0.8f * dt, 1.0f);
+                    sc.camDir.z = 0.0f;
+                    sc.camDir.Normalize();
+                }
+                const CVector cam = sc.camLook - sc.camDir * 55.0f + CVector(0.0f, 0.0f, 40.0f);
+                Command<COMMAND_SET_FIXED_CAMERA_POSITION>(cam.x, cam.y, cam.z, 0.0f, 0.0f, 0.0f);
+                Command<COMMAND_POINT_CAMERA_AT_POINT>(sc.camLook.x, sc.camLook.y, sc.camLook.z, 2);
+                if (now - sc.playerMovedAt > 1000) {
+                    sc.playerMovedAt = now;
+                    Command<COMMAND_SET_CHAR_COORDINATES>(PlayerHandle(), sc.camLook.x, sc.camLook.y, 2260.0f + 35.0f);
+                }
             }
         }
         // Close calls: two of them within 0.5 m (not touching), closing at 2+ m/s; once per pair in 3 s

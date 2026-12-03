@@ -98,7 +98,7 @@ RING_PROFILE = [
     (4, LANE / 2, (2700, -2150), -250, 0),     # deceleration lane, east exit
     (4, LANE / 2, (2700, -2600), 0, 150),      # acceleration lane, east entry
     (4, LANE / 2, (1700, -2850), -250, 0),     # deceleration lane, south exit
-    (2, -LANE / 2, (1300, -2850), 0, 500),     # work zone: the right lane closed (x 1300 -> 800)
+    (2, -LANE / 2, (1100, -2850), 0, 500),     # work zone: the right lane closed (x 1100 -> 600)
     (4, LANE / 2, (100, -2450), 0, 180),       # acceleration lane, west entry
 ]
 road('Rodovia anel (3 faixas, mao unica)', RING, 3, 0, 'freeway', profile=RING_PROFILE)
