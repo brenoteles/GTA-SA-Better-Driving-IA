@@ -697,8 +697,7 @@ static DWORD WINAPI WatchdogThread(LPVOID) {
         }
     }
 }
-// Crash log: the game closed three times in the scenario tests with nothing in any log (CrashInfo didn't see it either).
-// The first fatal exception (access violation, stack overflow, illegal instruction...) is written to
+// Crash log: the first fatal exception (access violation, stack overflow, illegal instruction...) is written to
 // RealTrafficFix.crash.txt: code, address, module + offset, the mod's stage, the return addresses found on the stack, and a
 // minidump (RealTrafficFix.crash.dmp) for a debugger
 #include <dbghelp.h>
@@ -720,27 +719,6 @@ static void ModuleOf(DWORD addr, char* name, size_t size, DWORD& offset) {
 }
 static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep) {
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
-    // C++ exceptions (the first 10, caught or not: one not caught ends the game through abort() without a word)
-    static volatile long cppLogged = 0;
-    if (code == 0xE06D7363 && frameCounter > 0 && InterlockedIncrement(&cppLogged) <= 10) { // (once the game runs: skygfx throws some while loading)
-        FILE* f = nullptr;
-        if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
-            char mod[MAX_PATH];
-            DWORD off;
-            const DWORD at = reinterpret_cast<DWORD>(ep->ExceptionRecord->ExceptionAddress);
-            ModuleOf(at, mod, sizeof(mod), off);
-            fprintf(f, "C++ exception at %s+0x%lX, stage '%s', vehicle pool index %d, frame %u; callers:", mod, off,
-                const_cast<const char*>(wdStage), static_cast<int>(wdVeh), frameCounter);
-            void* frames[16];
-            const USHORT n = CaptureStackBackTrace(0, 16, frames, nullptr);
-            for (USHORT i = 0; i < n; i++) {
-                ModuleOf(reinterpret_cast<DWORD>(frames[i]), mod, sizeof(mod), off);
-                fprintf(f, " %s+0x%lX", mod, off);
-            }
-            fprintf(f, "\n");
-            fclose(f);
-        }
-    }
     const bool fatal = code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_STACK_OVERFLOW || code == EXCEPTION_ILLEGAL_INSTRUCTION ||
         code == EXCEPTION_INT_DIVIDE_BY_ZERO || code == EXCEPTION_PRIV_INSTRUCTION || code == 0xC0000409 /* stack buffer overrun */ ||
         code == 0xC0000374 /* heap corruption */;
@@ -785,105 +763,6 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep) {
         CloseHandle(h);
     }
     return EXCEPTION_CONTINUE_SEARCH;
-}
-
-// TerminateProcess on this process: who called it (the game ended with exit code 1 in the scenario tests: no exception, no
-// exit(), nothing in any log). An inline hook on KERNELBASE's TerminateProcess (its hot-patch prologue), the caller and the
-// code addresses on the stack written to RealTrafficFix.crash.txt, then on to the real one
-typedef BOOL(WINAPI* TerminateProcessFn)(HANDLE, UINT);
-static TerminateProcessFn terminateOriginal = nullptr;
-static BOOL WINAPI TerminateProcessHook(HANDLE process, UINT code) {
-    if (process == GetCurrentProcess() || GetProcessId(process) == GetCurrentProcessId()) {
-        FILE* f = nullptr;
-        if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
-            char mod[MAX_PATH];
-            DWORD off;
-            SYSTEMTIME t;
-            GetLocalTime(&t);
-            fprintf(f, "%02d:%02d:%02d TerminateProcess(exit code %u), stage '%s', frame %u; callers:", t.wHour, t.wMinute, t.wSecond, code,
-                const_cast<const char*>(wdStage), frameCounter);
-            void* frames[24];
-            const USHORT n = CaptureStackBackTrace(0, 24, frames, nullptr);
-            for (USHORT i = 0; i < n; i++) {
-                ModuleOf(reinterpret_cast<DWORD>(frames[i]), mod, sizeof(mod), off);
-                fprintf(f, " %s+0x%lX", mod, off);
-            }
-            fprintf(f, "\n");
-            fclose(f);
-        }
-    }
-    return terminateOriginal(process, code);
-}
-// ntdll's NtTerminateProcess too (a crash handler can end the game through it, past KERNELBASE)
-typedef LONG(NTAPI* NtTerminateProcessFn)(HANDLE, LONG);
-static NtTerminateProcessFn ntTerminateOriginal = nullptr;
-static LONG NTAPI NtTerminateProcessHook(HANDLE process, LONG code) {
-    static volatile long logged = 0;
-    if ((process == GetCurrentProcess() || process == nullptr) && InterlockedIncrement(&logged) <= 4) {
-        FILE* f = nullptr;
-        if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
-            char mod[MAX_PATH];
-            DWORD off;
-            SYSTEMTIME t;
-            GetLocalTime(&t);
-            fprintf(f, "%02d:%02d:%02d NtTerminateProcess(%s, 0x%lX), stage '%s', frame %u; callers:", t.wHour, t.wMinute, t.wSecond,
-                process ? "self" : "other threads", static_cast<unsigned long>(code), const_cast<const char*>(wdStage), frameCounter);
-            void* frames[24];
-            const USHORT n = CaptureStackBackTrace(0, 24, frames, nullptr);
-            for (USHORT i = 0; i < n; i++) {
-                ModuleOf(reinterpret_cast<DWORD>(frames[i]), mod, sizeof(mod), off);
-                fprintf(f, " %s+0x%lX", mod, off);
-            }
-            fprintf(f, "\n");
-            fclose(f);
-        }
-    }
-    return ntTerminateOriginal(process, code);
-}
-static void HookNtTerminateProcess() {
-    HMODULE nt = GetModuleHandleA("ntdll.dll");
-    BYTE* fn = nt ? reinterpret_cast<BYTE*>(GetProcAddress(nt, "NtTerminateProcess")) : nullptr;
-    if (!fn || fn[0] != 0xB8) return; // mov eax, <syscall number>
-    BYTE* tramp = static_cast<BYTE*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-    if (!tramp) return;
-    memcpy(tramp, fn, 5);
-    tramp[5] = 0xE9;
-    *reinterpret_cast<DWORD*>(tramp + 6) = reinterpret_cast<DWORD>(fn + 5) - reinterpret_cast<DWORD>(tramp + 10);
-    ntTerminateOriginal = reinterpret_cast<NtTerminateProcessFn>(tramp);
-    DWORD old;
-    VirtualProtect(fn, 5, PAGE_EXECUTE_READWRITE, &old);
-    fn[0] = 0xE9;
-    *reinterpret_cast<DWORD*>(fn + 1) = reinterpret_cast<DWORD>(&NtTerminateProcessHook) - reinterpret_cast<DWORD>(fn + 5);
-    VirtualProtect(fn, 5, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), fn, 5);
-}
-
-static void HookTerminateProcess() {
-    HookNtTerminateProcess();
-    HMODULE kb = GetModuleHandleA("KERNELBASE.dll");
-    BYTE* fn = kb ? reinterpret_cast<BYTE*>(GetProcAddress(kb, "TerminateProcess")) : nullptr;
-    // mov edi, edi / push ebp / mov ebp, esp
-    {
-        FILE* f = nullptr;
-        if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
-            fprintf(f, "TerminateProcess at %p, first bytes %02X %02X %02X %02X %02X\n", fn, fn ? fn[0] : 0, fn ? fn[1] : 0, fn ? fn[2] : 0,
-                fn ? fn[3] : 0, fn ? fn[4] : 0);
-            fclose(f);
-        }
-    }
-    if (!fn || fn[0] != 0x8B || fn[1] != 0xFF || fn[2] != 0x55 || fn[3] != 0x8B || fn[4] != 0xEC) return;
-    BYTE* tramp = static_cast<BYTE*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-    if (!tramp) return;
-    memcpy(tramp, fn, 5);
-    tramp[5] = 0xE9;
-    *reinterpret_cast<DWORD*>(tramp + 6) = reinterpret_cast<DWORD>(fn + 5) - reinterpret_cast<DWORD>(tramp + 10);
-    terminateOriginal = reinterpret_cast<TerminateProcessFn>(tramp);
-    DWORD old;
-    VirtualProtect(fn, 5, PAGE_EXECUTE_READWRITE, &old);
-    fn[0] = 0xE9;
-    *reinterpret_cast<DWORD*>(fn + 1) = reinterpret_cast<DWORD>(&TerminateProcessHook) - reinterpret_cast<DWORD>(fn + 5);
-    VirtualProtect(fn, 5, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), fn, 5);
 }
 
 static int debugVehiclesProcessed = 0;
@@ -5541,8 +5420,7 @@ public:
         wdPath = dir + "RealTrafficFix.watchdog.txt";
         CreateThread(nullptr, 0, WatchdogThread, nullptr, 0, nullptr);
         crashPath = dir + "RealTrafficFix.crash";
-        AddVectoredExceptionHandler(1, CrashHandler); // first: CrashInfo ends the game from its own handler
-        HookTerminateProcess();
+        AddVectoredExceptionHandler(1, CrashHandler); // (first: before CrashInfo's)
         std::set_terminate([] {
             FILE* f = nullptr;
             if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
@@ -5551,14 +5429,6 @@ public:
                 fclose(f);
             }
             std::abort();
-        });
-        // and the exits nobody asked for: where the game ends from
-        atexit([] {
-            FILE* f = nullptr;
-            if (fopen_s(&f, (crashPath + ".txt").c_str(), "a") == 0 && f) {
-                fprintf(f, "exit, stage '%s', frame %u\n", const_cast<const char*>(wdStage), frameCounter);
-                fclose(f);
-            }
         });
         townFile = dir + "RealTrafficFix.town.txt";
         learnedFile = dir + "RealTrafficFix.limits.txt"; // v2 measurement (the old .learned.txt values were inflated);

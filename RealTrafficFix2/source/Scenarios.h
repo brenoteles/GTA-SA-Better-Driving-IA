@@ -163,8 +163,8 @@ static bool ScPlace(const ScCar& c, CVector& pos, CVector2D& dir) {
 
 static void ScSpawn(ScRunCar& rc, const ScCar& c, int index) {
     WdStage("suite: spawn", index);
-    // Its model, or the next one of the list that is loaded, and the spare driver's (created with a model not loaded, the
-    // game closed without a word): else tried again next frame
+    // Its model, or the next one of the list that is loaded, and the spare driver's (a car or ped can't be created with
+    // a model not loaded): else tried again next frame
     const int n = (int)std::size(scModels);
     int model = -1;
     for (int k = 0; k < n && model < 0; k++) {
@@ -329,8 +329,7 @@ static bool UpdateSuite(CPlayerPed* player, unsigned int now) {
         Command<COMMAND_SET_FIXED_CAMERA_POSITION>(s.cx, s.cy - 95.0f, z + 75.0f, 0.0f, 0.0f, 0.0f);
         Command<COMMAND_POINT_CAMERA_AT_POINT>(s.cx, s.cy, z, 2);
         Command<COMMAND_LOAD_SCENE>(s.cx, s.cy, z);
-        // only this run's models, let go at its end (all 18 kept loaded as the script's, the game was closed from outside
-        // after a few minutes: Proper Streaming's helper process watches the streaming memory)
+        // only this run's models, let go at its end (not all 18 held as the script's for the whole suite)
         for (int i = 0; i < s.numCars; i++) Command<COMMAND_REQUEST_MODEL>(scModels[(i * 7 + sc.rep * 3) % (int)std::size(scModels)]);
         Command<COMMAND_REQUEST_MODEL>(7);
         sc.seed = 1000u * (suiteList[sc.listPos] + 1) + sc.rep;

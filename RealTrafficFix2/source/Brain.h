@@ -575,12 +575,14 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
         // keeping its lane took the way as its own)
         if (firstCos > 0.5f) {
             const float meFrontAt = e.halfL + Travel(e.v, 0.0f, tFirst);
-            if (firstLo > meFrontAt + 1.0f || (first <= 2 && firstLo > e.halfL - 0.5f)) {
+            // a car standing in the lane for good is something in the way ahead, never "the one keeping its lane" a
+            // change out from behind it gives up for (they gave up every try and stayed stuck behind it)
+            if (firstLo > meFrontAt + 1.0f || (first <= 2 && firstLo > e.halfL - 0.5f) || (IsBlocker(o) && firstLo > -e.halfL)) {
                 const float gap = std::max(firstLo - e.halfL, 0.1f);
                 float vl = o.speed * firstCos;
                 if (o.brain && o.accel < -0.5f) vl = std::max(vl + o.accel * 0.6f, 0.0f);
                 // (a car standing there for good: stopped further back, room to steer round it)
-                const float s0 = IsBlocker(o) && x.laneState == LANE_KEEP ? e.s0 + 4.0f : e.s0;
+                const float s0 = IsBlocker(o) ? e.s0 + 4.0f : e.s0; // (also while changing out: it crept up to 2 m and was stuck)
                 const float aL = Idm(e.v, vl, gap, e.a, e.b, e.T, s0, e.vdes);
                 if (gap < leaderGap) { leaderGap = gap; leader = &o; leaderV = vl; }
                 if (aL < aCmd) { aCmd = aL; lim = first <= 2 ? LIMIT_LEADER : LIMIT_YIELD; }
@@ -612,6 +614,20 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
             for (int j = std::max(k - 2, 0); j <= std::min(k + 2, kSamples - 1); j++) if (in[j]) lo = std::min(lo, sLo[j]);
             windows.push_back({ k * kDt, lo - 1.5f });
         }
+    }
+    // A car ahead that the body still overlaps sideways (0.4 m to spare): in the way until the car itself is clear of it,
+    // whatever the path says (changing out round a car standing in the lane, the path had already moved over and a car at
+    // 26 km/h clipped its corner; another ran into one waiting to get out too). Any car within 12 m, one standing there for
+    // good within 60 m (further on, on a bend, the straight line ahead isn't the road)
+    for (const Agent& o : world) {
+        if (o.veh == veh || !o.veh || std::abs(o.z - me.z) > 4.0f) continue;
+        const CVector2D rel = o.pos - me.pos;
+        const float along = CVector2D::Dot(rel, me.fwd), across = std::abs(CVector2D::Cross(me.fwd, rel));
+        if (along <= 0.0f || along > (IsBlocker(o) ? 60.0f : 12.0f) || across > e.halfW + o.halfW + 0.4f) continue;
+        const float gap = std::max(along - e.halfL - o.halfL, 0.1f);
+        const float vl = std::max(o.speed * CVector2D::Dot(o.fwd, me.fwd), 0.0f);
+        const float aB = Idm(e.v, vl, gap, e.a, e.b, e.T, 1.0f, e.vdes);
+        if (aB < aCmd) { aCmd = aB; lim = LIMIT_LEADER; }
     }
     bool yielding = false;
     if (!windows.empty()) {
@@ -657,7 +673,8 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
                 if (mandatory && need >= 0 && std::abs(L - need) >= std::abs(x.brainLane - need)) continue;
                 if (laneEnds && L >= x.dropLanes) continue;
                 if (!mandatory && need >= 0 && std::abs(L - need) > std::abs(x.brainLane - need)) continue; // away from the route's lane
-                if (!mandatory && L == x.brainLeftLane && now - x.brainLeftAt < cfgReturnBlock * 1000.0f) continue;
+                // (not when stuck behind a car standing there: a change given up counted as leaving that lane, 12 s more)
+                if (!mandatory && !blocked && L == x.brainLeftLane && now - x.brainLeftAt < cfgReturnBlock * 1000.0f) continue;
                 CVector2D lp[kPts];
                 float o2;
                 const int ln = SampleLane(x, veh, static_cast<float>(L), lp, o2);
