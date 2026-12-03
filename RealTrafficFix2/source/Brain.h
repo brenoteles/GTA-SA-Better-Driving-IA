@@ -246,6 +246,12 @@ static LaneNeighbours FindInLane(const EgoCtx& e, const CVector2D* pts, int n) {
     return r;
 }
 
+// Standing in the lane for good, not in a queue: an empty car, or a brain car stopped 10 s with no light to wait for
+static bool IsBlocker(const Agent& o) {
+    if (!o.veh || o.speed > 0.5f) return false;
+    return !o.veh->m_pDriver || (o.brain && o.stillTime > 10.0f && !o.mustStop);
+}
+
 static float IdmBehind(const EgoCtx& e, const LaneNeighbours& ln) {
     if (!ln.lead) return Idm(e.v, e.v, 1000.0f, e.a, e.b, e.T, e.s0, e.vdes);
     float vl = ln.leadV;
@@ -549,7 +555,9 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
                 const float gap = std::max(firstLo - e.halfL, 0.1f);
                 float vl = o.speed * firstCos;
                 if (o.brain && o.accel < -0.5f) vl = std::max(vl + o.accel * 0.6f, 0.0f);
-                const float aL = Idm(e.v, vl, gap, e.a, e.b, e.T, e.s0, e.vdes);
+                // (a car standing there for good: stopped further back, room to steer round it)
+                const float s0 = IsBlocker(o) && x.laneState == LANE_KEEP ? e.s0 + 4.0f : e.s0;
+                const float aL = Idm(e.v, vl, gap, e.a, e.b, e.T, s0, e.vdes);
                 if (gap < leaderGap) { leaderGap = gap; leader = &o; leaderV = vl; }
                 if (aL < aCmd) { aCmd = aL; lim = first <= 2 ? LIMIT_LEADER : LIMIT_YIELD; }
                 continue;
@@ -597,8 +605,12 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
     aCmd = std::clamp(aCmd, -e.bMax * 1.2f, e.a);
 
     // Lane choice: every 0.5 s, not while changing; only on 2+ lanes our way
-    const float aKeep = std::min(aCmd, IdmBehind(e, FindInLane(e, P, N)));
-    if (lanes >= 2 && x.laneState == LANE_KEEP && now - x.brainLaneTick > 500 && e.v > 4.0f && x.brainLineOk) {
+    const LaneNeighbours keepNb = FindInLane(e, P, N);
+    const float aKeep = std::min(aCmd, IdmBehind(e, keepNb));
+    // stuck behind a car standing in the lane for good: out of it at any speed, junction near or not (stopped behind a
+    // parked car, the change was never looked at again: under 4 m/s)
+    const bool blocked = keepNb.lead && keepNb.leadGap < 40.0f && IsBlocker(*keepNb.lead);
+    if (lanes >= 2 && x.laneState == LANE_KEEP && now - x.brainLaneTick > 500 && (e.v > 4.0f || blocked) && x.brainLineOk) {
         x.brainLaneTick = now;
         const float interval = std::max(cfgMinChangeInterval, prof.laneChangeInterval) * 1000.0f;
         const float prepDist = std::max(cfgLanePrepareTime * e.v, 80.0f);
@@ -609,7 +621,8 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
         const bool laneEnds = x.dropLanes > 0 && x.dropDist < prepDist && x.brainLane >= x.dropLanes;
         const bool mandatory = (need >= 0 && need != x.brainLane) || laneEnds;
         const bool nearJunction = x.distToJunctionAhead < 30.0f || x.turnDist < 30.0f;
-        if ((mandatory && now - x.lastLaneChange > 3000) || (now - x.lastLaneChange > interval && !nearJunction && !x.brainMustStop)) {
+        if (((mandatory || blocked) && now - x.lastLaneChange > 3000) ||
+            (now - x.lastLaneChange > interval && !nearJunction && !x.brainMustStop)) {
             float bestGain = -1e9f;
             int bestLane = -1;
             const float bSafe = Lerp(2.0f, 4.0f, e.aggr) * (mandatory ? 1.5f : 1.0f);

@@ -307,6 +307,10 @@ static double limiterTime[2][NUM_LIMITERS] = {};
 static int routeMaxMinutes = 35;
 static bool noPeds = true;       // no pedestrians: only the traffic is tested
 static bool noTraffic = false;   // no other cars either: only the test car's own driving (steering)
+// Scenario = suite: short placed-traffic scenarios instead of the trip (Scenarios.h)
+static bool suiteMode = false;
+static std::string suiteLabel;   // the scenario and run, on screen
+static void InitSuite(CIniReader& ini);
 static unsigned int stopAt = 0;
 
 static std::unordered_map<CVehicle*, History> histories;
@@ -314,7 +318,7 @@ static std::unordered_map<CVehicle*, History> histories;
 static std::map<std::pair<CVehicle*, CVehicle*>, unsigned int> contactPairs, apartSince;
 static int oscillationCount = 0;
 
-enum eState { WAIT_GAME, TELEPORT, WAIT_STREAM, SPAWN, DRIVE, DONE };
+enum eState { WAIT_GAME, TELEPORT, WAIT_STREAM, SPAWN, DRIVE, SUITE, DONE };
 static eState state = WAIT_GAME;
 static unsigned int stateTime = 0, startTime = 0, locationStart = 0; // locationStart: arrival at the current place
 static int locIndex = -1;
@@ -490,6 +494,7 @@ void Init(const std::string& moduleDir) {
     out << "AutoTest " << tag << " mode=" << (vanilla ? "vanilla" : "mod") << " secondsPerLocation=" << secondsPerLocation
         << " started " << WallClock() << "\n";
     out.flush();
+    InitSuite(ini);
     cfgTestMode = true; // debug overlay on the screenshots
 }
 
@@ -578,7 +583,7 @@ void Draw() {
         CFont::SetEdge(1);
         CFont::SetScale(0.4f, 0.9f);
         CFont::PrintString(10.0f, 40.0f, Format("AUTOTEST %s  %s  t=%.1f min  driven %.2f km  contacts %d  oscillations %d  jams %d  bypasses %d  %s",
-            vanilla ? "VANILLA" : "MOD", locIndex >= 0 && locIndex < NUM_LOCATIONS ? locations[locIndex].name : "-", Minutes(),
+            vanilla ? "VANILLA" : "MOD", suiteMode ? suiteLabel.c_str() : locIndex >= 0 && locIndex < NUM_LOCATIONS ? locations[locIndex].name : "-", Minutes(),
             distanceDriven / 1000.0f, collisionCount, oscillationCount, jamCount, bypassCount, WallClock().c_str()).c_str());
     }
     if (!pendingShot.empty()) {
@@ -919,6 +924,8 @@ static void RemoveTestCar() {
     testCar = nullptr;
 }
 
+#include "Scenarios.h"
+
 // Car path node closest to (x, y) with a legal direction to drive away from it
 static bool FindStartNode(float x, float y, float z, bool highway, CVector& outPos, float& outHeading) {
     float best = 1e9f;
@@ -1055,7 +1062,7 @@ void Update() {
         Command<COMMAND_SET_TIME_OF_DAY>(13, 0);
         Command<COMMAND_FORCE_WEATHER_NOW>(0);
         out << "Game ready, starting at " << WallClock() << "\n";
-        state = TELEPORT;
+        state = suiteMode ? SUITE : TELEPORT;
         return;
 
     case TELEPORT: {
@@ -1538,10 +1545,14 @@ void Update() {
         }
         break;
     }
+    case SUITE:
+        if (UpdateSuite(player, now)) state = DONE;
+        break;
     default: break;
     }
 
     if (state == DONE) {
+        if (suiteMode) WriteSuiteSummary();
         if (routeMode) {
             for (TripCar& c : tripCars) {
                 if (c.blip >= 0) Command<COMMAND_REMOVE_BLIP>(c.blip);

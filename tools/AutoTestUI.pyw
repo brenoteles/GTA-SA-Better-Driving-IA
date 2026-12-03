@@ -44,6 +44,7 @@ DRIVERS = {'calmo': 'calm', 'seguro': 'safe', 'normal': 'normal', 'rapido': 'fas
            'destracionador': 'wheelspin', 'sozinho': 'alone', 'maximo': 'max'}
 DEFAULT_XLSX = os.path.join(os.path.expanduser('~'), 'Desktop', 'RealTrafficFix_Testes.xlsx')
 
+SCENARIO_KEYS = ''  # --scenarios
 SCENARIOS = {
     'Viagem Grove Street -> Bayside': {'Scenario': 'route', 'HighwayOnly': '0', 'Route': 'Grove Street'},
     'Viagem Bayside -> LS Centro (estacionar)': {'Scenario': 'route', 'HighwayOnly': '0', 'Route': 'Bayside -> LS'},
@@ -51,6 +52,8 @@ SCENARIOS = {
     'Cidade (11 locais)': {'Scenario': '', 'HighwayOnly': '0'},
     'Varredura da rota (laser, sem trafego)': {'Scenario': 'scan', 'HighwayOnly': '0', 'Route': 'Grove Street'},
     'Cidade de testes (make_town.py)': {'Scenario': 'route', 'HighwayOnly': '0', 'Route': 'Cidade de testes'},
+    # Short placed-traffic scenarios in the test town, each run 3 times (Scenarios.h); --scenarios a,b: only those
+    'Bateria de cenarios (Cidade de testes)': {'Scenario': 'suite', 'HighwayOnly': '0', 'Scenarios': '', 'Repeats': '3'},
 }
 
 LIVE_RE = re.compile(r'\[live ([\d.]+) min\] driving collisions (\d+) \(([\d.]+)/min\), spawn (\d+), oscillations (\d+) \| '
@@ -405,7 +408,8 @@ class App:
             autotest = ['[AutoTest]', 'Mode = mod', f'Tag = {tag}', f'SecondsPerLocation = {self.seconds.get()}',
                         f'StopOnOscillation = {int(self.stoposc.get())}', f'CarModel = {self.car.get()}', 'MaxLocations = 20',
                         f'HighwayOnly = {sc["HighwayOnly"]}', f'Scenario = {sc["Scenario"]}', f'Route = {sc.get("Route", "")}', f'RouteMaxMinutes = {self.maxmin.get()}',
-                        f'NoPeds = {int(self.nopeds.get())}', f'NoTraffic = {int(self.notraffic.get())}', f'Race = {int(self.race.get())}', f'TripCars = {2 if self.twocars.get() or self.race.get() else 1}', f'TripProfile = {DRIVERS[self.driver.get()]}', 'ExitWhenDone = 1']
+                        f'NoPeds = {int(self.nopeds.get())}', f'NoTraffic = {int(self.notraffic.get())}', f'Race = {int(self.race.get())}', f'TripCars = {2 if self.twocars.get() or self.race.get() else 1}', f'TripProfile = {DRIVERS[self.driver.get()]}', 'ExitWhenDone = 1',
+                        f'Scenarios = {SCENARIO_KEYS or sc.get("Scenarios", "")}', f'Repeats = {sc.get("Repeats", "3")}']
             with open(AUTOTEST_INI, 'w', encoding='ascii', newline='') as f:
                 f.write('\r\n'.join(autotest) + '\r\n')
             self.set_nopause(True)
@@ -461,7 +465,7 @@ class App:
                         if mm:
                             g = mm.groups()
                             self.q.put(('trip', f'{g[0]}: faltam {int(g[1]) / 1000:.2f} km | {g[2]} km/h ({g[3]}) | rodou {g[4]} km | batidas {g[5]}'))
-                    elif re.search(r'ARRIVED|FAIL|NO PROGRESS|=== (OSCILLATION|JAM|STUCK)|^--- Location|CAUSE:', line):
+                    elif re.search(r'ARRIVED|FAIL|NO PROGRESS|=== (OSCILLATION|JAM|STUCK)|^--- Location|CAUSE:|^SCENARIO |^SUITE ', line):
                         self.log(line.strip())
             if not alive:
                 break
@@ -545,6 +549,8 @@ if __name__ == '__main__':
         for name, sc in SCENARIOS.items():
             if sc['Scenario'] == want or sc.get('Route') == want:  # (--scenario 'Cidade de testes': that trip)
                 app.scenario.set(name)
+    if '--scenarios' in sys.argv:  # the suite: only these scenarios (keys in Scenarios.h, comma separated)
+        SCENARIO_KEYS = sys.argv[sys.argv.index('--scenarios') + 1]
     if '--notraffic' in sys.argv:  # only the test car
         app.notraffic.set(True)
     if '--race' in sys.argv:  # the player in a second car, beside the AI, racing it
