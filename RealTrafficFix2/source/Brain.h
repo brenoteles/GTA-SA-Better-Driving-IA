@@ -251,7 +251,9 @@ static LaneNeighbours FindInLane(const EgoCtx& e, const CVector2D* pts, int n) {
 // Standing in the lane for good, not in a queue: an empty car, or a brain car stopped 10 s with no light to wait for
 static bool IsBlocker(const Agent& o) {
     if (!o.veh || o.speed > 0.5f) return false;
-    return !o.veh->m_pDriver || (o.brain && o.stillTime > 10.0f && !o.mustStop);
+    // (a brain car: nobody stopped right ahead of it either; in a queue every car stood 10 s and the ones behind tried to
+    // steer round each other)
+    return !o.veh->m_pDriver || (o.brain && o.stillTime > 10.0f && !o.mustStop && o.x->brainLeadGap > 15.0f);
 }
 
 // Sensors: the cars round it by their bodies where they are now (not by their paths, which can be wrong: a lane that
@@ -756,10 +758,19 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
     const Surround sur = Sensors(me);
     // Its lane ends ahead and it isn't out of it yet: the end of the lane is something standing in the way (it stops
     // there if no gap comes; it drove up to the end at 77 km/h and swerved into the car beside it)
+    // Only as late as it must: holding its speed until stopping there takes 1.5 m/s2 (an IDM stop line braked from 200 m
+    // out: every car merging arrived at a crawl and the next lane stopped for each one, 15 of 36 through a work zone in a
+    // minute). Meanwhile it lines up with a gap: someone level with it on that side, it drops back behind them (zipper)
     if (x.brainMustMerge && x.laneState == LANE_KEEP && x.dropDist < 400.0f) {
-        const float gap = x.dropDist - e.halfL - 2.0f;
-        const float aE = Idm(e.v, 0.0f, std::max(gap, 0.1f), e.a, e.b, e.T, 1.0f, e.vdes);
-        if (aE < aCmd) { aCmd = aE; lim = LIMIT_YIELD; }
+        const float gap = std::max(x.dropDist - e.halfL - 2.0f, 0.1f);
+        const float need = e.v * e.v / (2.0f * gap);
+        if (need > 1.5f || gap < 2.0f) {
+            const float aE = gap < 2.0f ? -e.bMax : -std::min(need, e.bMax);
+            if (aE < aCmd) { aCmd = aE; lim = LIMIT_YIELD; }
+        }
+        const bool mergeLeft = x.dropLanes <= x.brainLane; // (the lanes that go on are the left ones)
+        const Sense& level = sur.z[mergeLeft ? Z_LEFT : Z_RIGHT];
+        if (level.car && e.v > 3.0f && aCmd > -1.0f) { aCmd = -1.0f; lim = LIMIT_YIELD; }
     }
 
     // Lane choice: every 0.5 s, not while changing; only on 2+ lanes our way
@@ -908,6 +919,7 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
     }
 
     // what the rest of the mod and AutoTest read
+    x.brainLeadGap = std::min(leaderGap, keepNb.leadGap);
     x.brainAccel = aCmd;
     x.brainOn = true;
     x.brainFrame = frameCounter;

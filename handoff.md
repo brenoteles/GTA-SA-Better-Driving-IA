@@ -1,8 +1,29 @@
 # Handoff: Real Traffic Fix (GTA SA Better Driving IA)
 
-State on 2026-11-18. The focus moves back from the proving ground to the traffic AI: read the next section first, then
-the Cadrona section (the traffic regression, still open). Progress checklist: `docs/sensores.html` (published as
-https://claude.ai/artifact/ApRAiDCM7Dbfki8r8famLs; brought up to date with the race, proving ground and GA work).
+State on 2026-12-03: read the next section first. Progress checklist: `docs/sensores.html` (published as
+https://claude.ai/artifact/ApRAiDCM7Dbfki8r8famLs; NOT yet updated with the Brain / scenario suite work below).
+
+## 2026-12-02/03: the Brain, the scenario suite, the freeway, the sensors
+- The traffic AI is `RealTrafficFix2/source/Brain.h` (plan: `docs/plano_ia.md`). It takes the car from the game's AI
+  (SteerAICarWithPhysics hooked, game manoeuvres/U-turns cancelled; found with REA).
+- Testing is the **scenario suite** now (`Scenarios.h`, AutoTest `Scenario = suite`): placed traffic in the test town,
+  fixed seeds, 3 runs each, a camera that follows the cars; scenarios.csv per test, `tools/scenario_compare.py` compares
+  two. Run: `pythonw tools/AutoTestUI.pyw --scenario suite [--scenarios a,b] [--repeats n] --car 495 --drivers rapido --start`.
+  Scenarios: retorno_j8, parado, fila, ziper (36 cars), avenida (34), rampa (18).
+- **Never build normally while a test runs**: the .vcxproj post-build taskkills the game (silent "crashes" for an
+  evening). During a test: `/p:PostBuildEventUseInBuild=false`.
+- Freeway (make_town.py): exits from a deceleration lane, entries onto an acceleration lane that ends, a work zone
+  3 -> 2 lanes (x 1100 -> 600 on the south side). make_town supports per link-end lane offsets and lane profiles.
+- Lane lines (BuildLaneLine) are per-link lane lines with rounded corners and the links just driven remembered; a U-turn
+  over a short link exits into the outer lane. J8's median links are always green.
+- Sensors (Brain.h `Sensors`): 8 zones round each car by the bodies; lane changes only with the side free, aborted when
+  someone comes beside, the nudge never towards a taken side; a box guard along the path; the end of a lane is an obstacle.
+- Last results (with sensors): ziper 0 collisions (but slow: stop-and-go at the merge, 10-23 of 36 through in 60 s),
+  avenida 0 collisions in 3 runs, rampa 0 collisions, J8 1 run 0 collisions. Built but NOT tested yet: the zipper flow
+  change (the end of the lane brakes only when needed, the merging car drops behind the one level with it), a car stopped
+  in a queue is no longer a "blocker", ziper time limit 90 s.
+- Next: test those; smoother zipper (merge at speed, alternate); the city scenarios with sensors (parado, fila, J8 x3);
+  fast drivers reach 135 km/h on Av. B (profile speeds); update docs/sensores.html.
 
 ## 2026-11-18: proving ground closed, back to the traffic
 

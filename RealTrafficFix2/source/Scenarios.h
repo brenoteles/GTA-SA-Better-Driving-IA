@@ -172,7 +172,7 @@ static const Scenario scenarios[] = {
     { "retorno_j8", "J8: fim da Av. B (retorno, conversoes, cruzamento)", 560.0f, -2350.0f, 60, scJ8, (int)std::size(scJ8) },
     { "parado", "Carro parado na faixa (Av. A)", 980.0f, -2156.0f, 45, scParked, (int)std::size(scParked) },
     { "fila", "Fila no semaforo (Av. A x Rua 1100)", 1180.0f, -2144.0f, 55, scQueue, (int)std::size(scQueue) },
-    { "ziper", "Obras na rodovia: 3 -> 2 faixas (ziper)", 950.0f, -2850.0f, 60, scZipper, (int)std::size(scZipper) },
+    { "ziper", "Obras na rodovia: 3 -> 2 faixas (ziper)", 950.0f, -2850.0f, 90, scZipper, (int)std::size(scZipper) },
     { "avenida", "Av. B cheia nos dois sentidos, com as ruas transversais", 1200.0f, -2350.0f, 70, scAvenue, (int)std::size(scAvenue) },
     { "rampa", "Entrada leste na rodovia (faixa de aceleracao)", 2680.0f, -2600.0f, 55, scRamp, (int)std::size(scRamp) },
 };
