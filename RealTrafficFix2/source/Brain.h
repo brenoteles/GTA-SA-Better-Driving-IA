@@ -287,7 +287,7 @@ static bool IsBlocker(const Agent& o) {
 enum Zone { Z_FRONT, Z_FRONT_LEFT, Z_LEFT, Z_REAR_LEFT, Z_REAR, Z_REAR_RIGHT, Z_RIGHT, Z_FRONT_RIGHT, Z_COUNT };
 struct Sense { const Agent* car = nullptr; float gap = 1000.0f, closing = 0.0f; };
 struct Surround { Sense z[Z_COUNT]; };
-static int statSensorVeto = 0, statSensorAbort = 0;
+static int statSensorVeto = 0, statSensorAbort = 0, statBoxHolds = 0;
 static Surround Sensors(const Agent& me) {
     Surround s;
     const CVector2D meVel = me.fwd * me.speed;
@@ -607,6 +607,42 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
             if (e.v < 2.0f && gap > 2.0f) aL = Idm(e.v, 0.0f, gap, e.a, e.b, 0.3f, 0.5f, e.vdes); // (creeping up to it)
             else aL = need > 0.6f * e.b ? -std::min(need * 1.1f, e.bMax) : aCmd;
             if (aL < aCmd) { aCmd = aL; lim = LIMIT_LIGHT; }
+        }
+    }
+
+    // Don't block the box: the next junction on its path (its junction nodes one after another, J8's median included, 6 m
+    // round them) with cars standing on its way out so that it would stop inside: it waits at the entry. With 50 cars
+    // and the player in J8 the cars went in behind the queue, stood across the other roads' ways and nobody moved (29 of
+    // 38 collisions there, squeezed by the old unsticking logic). Not on freeways (a slow merge queue there is the flow)
+    if (x.brainLineOk && x.roadType != ROAD_HIGHWAY && x.roadType != ROAD_FAST && e.v < 20.0f) {
+        float boxLo = 1e9f, boxHi = -1e9f;
+        for (int i = 1; i < x.pathCount; i++) {
+            if (!x.pathJunction[i]) { if (boxLo < 1e8f) break; continue; }
+            float s, d;
+            CVector2D dir;
+            if (Project(P, N, x.path[i].To2D(), s, d, dir) > 12.0f) { if (boxLo < 1e8f) break; continue; }
+            boxLo = std::min(boxLo, s - 6.0f);
+            boxHi = std::max(boxHi, s + 6.0f);
+        }
+        const float entry = boxLo - e.halfL - 1.0f; // gap from our front to the box
+        if (boxLo < 1e8f && entry > 0.5f && entry < 60.0f) {
+            bool jammed = false;
+            for (const Agent& o : world) {
+                if (o.veh == veh || o.speed > 1.0f || std::abs(o.z - me.z) > 4.0f || (o.pos - me.pos).MagnitudeSqr() > 120.0f * 120.0f) continue;
+                float s, d;
+                CVector2D dir;
+                if (Project(P, N, o.pos, s, d, dir) > 2.5f || CVector2D::Dot(o.fwd, dir) < 0.5f) continue;
+                if (s - o.halfL > boxLo && s - o.halfL < boxHi + 2.0f * e.halfL + 3.0f) { jammed = true; break; }
+            }
+            if (jammed) {
+                const float need = e.v * e.v / (2.0f * std::max(entry, 0.1f));
+                if (need <= e.bMax) {
+                    const float aJ = e.v < 2.0f && entry > 2.0f ? Idm(e.v, 0.0f, entry, e.a, e.b, 0.3f, 0.5f, e.vdes)
+                                                                : (need > 0.4f * e.b ? -std::min(need * 1.1f, e.bMax) : aCmd);
+                    if (aJ < aCmd) { aCmd = aJ; lim = LIMIT_JUNCTION; }
+                    statBoxHolds++;
+                }
+            }
         }
     }
 
@@ -1090,10 +1126,10 @@ static bool Apply(CVehicle* veh, ExtendedData& x, float* steer, float* gas, floa
 }
 
 static std::string Stats() {
-    char buf[480];
+    char buf[640];
     snprintf(buf, sizeof(buf), "brain: lane changes %d (route %d, aborted %d), yields %d, emergency %d, deadlock flips %d, handed back %d, "
-        "steer hook %d, game manoeuvres cancelled %d, U-turns cancelled %d, sensor vetoes %d, sensor aborts %d",
-        statLaneChanges, statRouteChanges, statLaneAborts, statYields, statEmergency, statFlips, statOff, statSteerHook, statGameTempActions, statTurnarounds, statSensorVeto, statSensorAbort);
+        "steer hook %d, game manoeuvres cancelled %d, U-turns cancelled %d, sensor vetoes %d, sensor aborts %d, box holds %d",
+        statLaneChanges, statRouteChanges, statLaneAborts, statYields, statEmergency, statFlips, statOff, statSteerHook, statGameTempActions, statTurnarounds, statSensorVeto, statSensorAbort, statBoxHolds);
     return buf;
 }
 

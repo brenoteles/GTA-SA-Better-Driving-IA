@@ -384,6 +384,7 @@ public:
     CRGBA rayColor[MAX_RAYS];
     int numRays = 0;
     CVector path[MAX_LOOKAHEAD_NODES + 1];
+    bool pathJunction[MAX_LOOKAHEAD_NODES + 1]; // path[i] is a junction (more than 2 roads)
     int pathCount = 0;
     // Car path link of each segment path[i] -> path[i+1] of the route ahead: lanes are measured from it
     CVector2D pathLinkPos[MAX_LOOKAHEAD_NODES];
@@ -3039,6 +3040,7 @@ static void UpdateRouteLimits(CVehicle* veh, ExtendedData& xdata, float speed, f
         count++;
     }
     xdata.pathCount = count;
+    for (int i = 0; i < count; i++) xdata.pathJunction[i] = nodes[i]->NumberAdjNodes > 2;
     for (int i = 0; i + 1 < count; i++) {
         CCarPathLink* link = GetLinkBetween(addrs[i], nodes[i], addrs[i + 1]);
         xdata.pathLinkOk[i] = link != nullptr;

@@ -1,7 +1,26 @@
 # Handoff: Real Traffic Fix (GTA SA Better Driving IA)
 
-State on 2026-12-03: read the next section first. Progress checklist: `docs/sensores.html` (published as
+State on 2026-12-08: read the next section first. Progress checklist: `docs/sensores.html` (published as
 https://claude.ai/artifact/ApRAiDCM7Dbfki8r8famLs; NOT yet updated with the Brain / scenario suite work below).
+
+## 2026-12-08: the player drives in the traffic (human drive) - read this first
+- New AutoTest mode `Scenario = human` (HumanDrive.h): the user drives in the test town among HumanCars (50) brain cars.
+  `pythonw tools/AutoTestUI.pyw --scenario human --humancars 50 --minutes 20 --car 495 --start`. F7: car back on the
+  road, F8: end. HUD line + `[human]` log every 10 s; summary "HUMAN ..." at the end; collisions.csv tags "player ...".
+- Baseline suite before today's Brain changes (1 run each): 0 collisions; ziper 36/36 (the zipper-flow commit works),
+  avenida 20/34 with 138 hard brakes, ziper 89 hard brakes; parado/rampa failed only on time.
+- First human drive (11 min, old build): 38 brain-brain collisions, 29 of them a gridlock in J8 after min 7 (the player
+  stopped inside it; cars entered the junction behind the queue; the legacy unsticking after 30 s squeezed them);
+  1.9 hard brakes/car-min.
+- Changes since (built, NOT tested yet; the suite run was stopped by the user): yellow commitment + constant-decel stop
+  at lights; own-braking safety for lane changes; blocked cars signal and the next lane lets them in; mirrors 300 m,
+  sensors 120 m; non-brain yaw prediction fades in ~1 s, a non-brain car stopped 8 s = blocker; "don't block the box"
+  (wait at the junction entry when cars stand on its way out, not on freeways; stat "box holds"); hard brakes logged
+  with the hardest planned braking's limiter (new limiters: box guard, emergency, lane end); spawner keeps up with a
+  fast player.
+- Next: run the suite (all 6) and compare with the baseline; then another human drive (does J8 still lock up?); then
+  the biggest hard-brake causes from the new attribution; replace the legacy hand-back after 30 s with a brain-native
+  unlock.
 
 ## 2026-12-02/03: the Brain, the scenario suite, the freeway, the sensors
 - The traffic AI is `RealTrafficFix2/source/Brain.h` (plan: `docs/plano_ia.md`). It takes the car from the game's AI
