@@ -347,14 +347,16 @@ static void ScSpawn(ScRunCar& rc, const ScCar& c, int index) {
 // A hard brake: what was in charge of its speed then (counted by limiter in the summary, the first 150 in the log)
 static std::map<std::string, int> hardBrakeWhy;
 static void LogHardBrake(CVehicle* veh, const ExtendedData& x, float decel, float fromSpeed) {
-    std::string why = limiterNames[x.limiter];
-    if (x.limiter == LIMIT_LIGHT) why += x.lightColor == LIGHT_RED ? " red" : " yellow";
+    // what asked for the hardest braking in the last 0.9 s (none: not planned, a knock or a bump)
+    const bool planned = Now() - x.brakePeakAt < 900;
+    std::string why = planned ? limiterNames[x.brakePeakLim] : "not planned";
+    if (planned && x.brakePeakLim == LIMIT_LIGHT) why += x.lightColor == LIGHT_RED ? " red" : " yellow";
     hardBrakeWhy[why]++;
     static int logged = 0;
     if (logged++ >= 150) return;
     const CVector p = veh->GetPosition();
-    out << Format("    hard brake: car %d at (%.0f, %.0f) %.0f km/h, %.1f m/s2, %s, lead gap %.1f %.0f km/h, light %d at %.0f m, lane %s\n",
-        CPools::GetVehicleRef(veh), p.x, p.y, fromSpeed * MPS_TO_KMH, decel, why.c_str(), x.gap, x.leaderSpeed * MPS_TO_KMH, (int)x.lightColor,
+    out << Format("    hard brake: car %d at (%.0f, %.0f) %.0f km/h, %.1f m/s2 (planned %.1f), %s, lead gap %.1f %.0f km/h, light %d at %.0f m, lane %s\n",
+        CPools::GetVehicleRef(veh), p.x, p.y, fromSpeed * MPS_TO_KMH, decel, planned ? x.brakePeakA : 0.0f, why.c_str(), x.gap, x.leaderSpeed * MPS_TO_KMH, (int)x.lightColor,
         x.lightDist, x.laneState == LANE_CHANGING ? "changing" : "keep");
 }
 

@@ -1,7 +1,7 @@
 /*
     Scenario = human: the player drives in the test town among the brain's traffic. HumanCars cars (ours, placed on the
-    lanes out of the player's sight, 110-380 m off) drive from one town node to another, a new destination when they get
-    there; a car left more than 420 m away, or stuck 45 s with no light to wait for (logged), is taken away and another one
+    lanes out of the player's sight, 110-400 m off) drive from one town node to another, a new destination when they get
+    there; a car left more than 420 m behind (520 m ahead), or stuck 45 s with no light to wait for (logged), is taken away and another one
     put in. The player's car: CarModel, on Av. A eastbound; F7 puts it back on the nearest lane (also on its own after 3 s
     on its roof or wrecked), F8 ends the session (or HumanMinutes). Measured: collisions brain-brain and with the player
     (collisions.csv tags those "player ..."), close calls, hard brakes, lane changes, the traffic's mean speed and stuck
@@ -149,11 +149,11 @@ static CVector2D HuDestination(const CVector2D& from) {
 // One new car out of the player's sight: 110-380 m off, not ahead of the player within 220 m, no car within 12 m; at the
 // speed of the cars going that way near it
 static void HuSpawnOne(const CVector& player, const CVector2D& playerFwd) {
-    for (int tries = 0; tries < 6; tries++) {
+    for (int tries = 0; tries < 12; tries++) {
         const CVector& n = huNodes[static_cast<size_t>(HuRandom() * (huNodes.size() - 1))];
         const CVector2D rel = (n - player).To2D();
         const float dist = rel.Magnitude();
-        if (dist < 110.0f || dist > 380.0f || std::abs(n.z - player.z) > 60.0f) continue;
+        if (dist < 110.0f || dist > 400.0f || std::abs(n.z - player.z) > 60.0f) continue;
         if (dist < 220.0f && CVector2D::Dot(rel * (1.0f / dist), playerFwd) > 0.5f) continue;
         CVector pos;
         CVector2D dir;
@@ -316,10 +316,12 @@ static bool UpdateHuman(CPlayerPed* player, unsigned int now) {
                 HuRemove(c);
                 continue;
             }
-            if ((p - pp).Magnitude() > 420.0f) { hu.removedFar++; HuRemove(c); }
+            // (behind the player: gone at 420 m; ahead of a fast player it is still to come, 520)
+            const float farAt = CVector2D::Dot((p - pp).To2D(), pf) > 0.0f ? 520.0f : 420.0f;
+            if ((p - pp).Magnitude() > farAt) { hu.removedFar++; HuRemove(c); }
         }
         huCars.erase(std::remove_if(huCars.begin(), huCars.end(), [](const HuCar& c) { return !c.veh; }), huCars.end());
-        if ((int)huCars.size() < humanCarsWanted && now - hu.lastSpawnTry > 120) {
+        if ((int)huCars.size() < humanCarsWanted && now - hu.lastSpawnTry > 50) {
             hu.lastSpawnTry = now;
             HuSpawnOne(pp, pf);
         }

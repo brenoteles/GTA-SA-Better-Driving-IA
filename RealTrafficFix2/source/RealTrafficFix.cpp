@@ -67,10 +67,10 @@ static constexpr int MAX_ROUTE_PLANS = 16; // junctions ahead with a chosen exit
 enum eSpeedLimiter : unsigned char {
     LIMIT_NONE, LIMIT_DESIRED, LIMIT_LEADER, LIMIT_CURVE, LIMIT_JUNCTION, LIMIT_BUMP, LIMIT_BICYCLE, LIMIT_HEADING, LIMIT_LIGHT,
     LIMIT_CREST, LIMIT_CROSS_TRAFFIC, LIMIT_DAMAGE, LIMIT_ROAD, LIMIT_CAR_TOP, LIMIT_BYPASS, LIMIT_YIELD, LIMIT_OVERTAKE,
-    NUM_LIMITERS
+    LIMIT_GUARD, LIMIT_EMERGENCY, LIMIT_LANE_END, NUM_LIMITERS
 };
 static const char* limiterNames[] = { "-", "desired", "leader", "curve", "junction", "bump", "bicycle", "heading", "light",
-    "crest", "cross traffic", "damage", "road", "car top", "bypass", "yield", "overtaking" };
+    "crest", "cross traffic", "damage", "road", "car top", "bypass", "yield", "overtaking", "box guard", "emergency", "lane end" };
 
 enum eRoadType : unsigned char { ROAD_UNKNOWN, ROAD_DIRT, ROAD_NARROW, ROAD_STREET, ROAD_RURAL, ROAD_AVENUE, ROAD_FAST, ROAD_HIGHWAY };
 static const char* roadNames[] = { "?", "dirt", "narrow", "street", "rural", "avenue", "fast road", "highway" };
@@ -403,10 +403,16 @@ public:
     bool brainOn = false;             // driven by the brain this frame
     unsigned int brainFrame = 0;
     float brainAccel = 0.0f;          // m/s2 it plans now
+    float brakePeakA = 0.0f;          // its hardest planned braking lately (under -3 m/s2), what asked for it and when
+    eSpeedLimiter brakePeakLim = LIMIT_NONE;
+    unsigned int brakePeakAt = 0;
     int brainLane = -1;               // the lane it keeps (0 = leftmost of its direction)
     unsigned int brainSince = 0, brainLaneOffSince = 0, brainLaneTick = 0, brainLeftAt = 0, brainOffUntil = 0;
     int brainLeftLane = -1;           // the lane it last left (not back into it for a while)
     bool brainMustStop = false;       // a red light (or a yellow it stops for) ahead
+    bool brainBlocked = false;        // stopped behind a car standing in its lane for good: it wants out (the next lane lets it in)
+    unsigned int lightCommitAt = 0;   // last frame it saw a yellow it could not stop for (it goes through), and how far it was
+    float lightCommitGap = 0.0f;
     bool brainMustMerge = false;      // its lane ends ahead: it has to get into the next one (the cars there let it in)
     float brainLeadGap = 1000.0f;     // m to the car ahead of it in its lane (a car stopped in a queue is no obstacle for good)
     bool brainLineOk = false;         // its intent is the road's lane (else straight on, the game steering)

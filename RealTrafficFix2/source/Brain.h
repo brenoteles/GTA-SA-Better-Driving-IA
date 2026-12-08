@@ -254,7 +254,8 @@ static LaneNeighbours FindInLane(const EgoCtx& e, const CVector2D* pts, int n) {
     LaneNeighbours r;
     for (const Agent& o : world) {
         if (o.veh == e.veh || std::abs(o.z - e.me->z) > 4.0f) continue;
-        if ((o.pos - e.me->pos).MagnitudeSqr() > 150.0f * 150.0f) continue;
+        // (300 m: the player at 245 km/h came from 150 m in 2.7 s, less than a lane change takes)
+        if ((o.pos - e.me->pos).MagnitudeSqr() > 300.0f * 300.0f) continue;
         float s, d;
         CVector2D dir;
         const float dist = Project(pts, n, o.pos, s, d, dir);
@@ -293,7 +294,7 @@ static Surround Sensors(const Agent& me) {
     for (const Agent& o : world) {
         if (o.veh == me.veh || !o.veh || std::abs(o.z - me.z) > 4.0f) continue;
         const CVector2D rel = o.pos - me.pos;
-        if (rel.MagnitudeSqr() > 60.0f * 60.0f) continue;
+        if (rel.MagnitudeSqr() > 120.0f * 120.0f) continue; // (a fast car coming up behind: 60 m was under a second)
         const float along = CVector2D::Dot(rel, me.fwd), across = CVector2D::Cross(me.fwd, rel); // across > 0: on the left
         const float c = std::abs(CVector2D::Dot(o.fwd, me.fwd)), sn = std::sqrt(std::max(1.0f - c * c, 0.0f));
         const float extAlong = o.halfL * c + o.halfW * sn, extAcross = o.halfL * sn + o.halfW * c;
@@ -585,16 +586,26 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
         }
     }
 
-    // Red light (or a yellow it can stop for): a car standing at the stop line
+    // Red light (or a yellow it can stop for): it stops at the line.
+    // A yellow it can't stop for at 3-4 m/s2 commits it: it goes on through, also when it turns red before the line (the
+    // dilemma zone: at 100 km/h 3 s of yellow cover 83 m and a comfortable stop needs 130; the red came 50 m out and it
+    // stood on the brakes at 8 m/s2 - the all-red is there for the car that went on). The stop itself: the constant
+    // braking the line needs, from when that is 60% of its comfortable braking (IDM's stop line left the braking for the
+    // end: 11 m/s2 in the last 4 m)
     x.brainMustStop = false;
     const bool obeys = DrivingStyleObeysLights(ap.m_nCarDrivingStyle) && !x.runsRedLights && now >= x.ignoreLightsUntil;
     if (obeys && (x.lightColor == LIGHT_RED || x.lightColor == LIGHT_YELLOW)) {
         const float gap = x.lightDist - e.halfL + 0.5f;
-        const float yellowDecel = Lerp(3.5f, 2.5f, e.aggr);
-        const bool stop = x.lightColor == LIGHT_RED ? e.v * e.v / (2.0f * e.bMax) < gap + 2.0f : e.v * e.v / (2.0f * yellowDecel) < gap;
+        const float need = e.v * e.v / (2.0f * std::max(gap - 0.5f, 0.1f));
+        const float yellowDecel = Lerp(4.0f, 3.0f, e.aggr);
+        if (x.lightColor == LIGHT_YELLOW && need > yellowDecel && gap > -1.0f) { x.lightCommitAt = now; x.lightCommitGap = gap; }
+        const bool committed = now - x.lightCommitAt < 3000 && gap < x.lightCommitGap + 1.0f;
+        const bool stop = x.lightColor == LIGHT_RED ? !committed && e.v * e.v / (2.0f * e.bMax) < gap + 2.0f : need <= yellowDecel;
         if (stop && gap > -1.0f) {
             x.brainMustStop = true;
-            const float aL = Idm(e.v, 0.0f, std::max(gap, 0.1f), e.a, e.b, 0.3f, 0.5f, e.vdes);
+            float aL;
+            if (e.v < 2.0f && gap > 2.0f) aL = Idm(e.v, 0.0f, gap, e.a, e.b, 0.3f, 0.5f, e.vdes); // (creeping up to it)
+            else aL = need > 0.6f * e.b ? -std::min(need * 1.1f, e.bMax) : aCmd;
             if (aL < aCmd) { aCmd = aL; lim = LIMIT_LIGHT; }
         }
     }
@@ -743,7 +754,7 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
                 if (CVector2D::Dot(o.pos - me.pos, me.fwd) <= 0.0f) break; // behind us: its job
                 if (t <= 0.6f && e.v > 1.0f) { aCmd = std::min(aCmd, -e.bMax); statEmergency++; }
                 else aCmd = std::min(aCmd, e.v > 0.5f ? -e.b : 0.0f);
-                lim = LIMIT_LEADER;
+                lim = LIMIT_GUARD;
                 break;
             }
         }
@@ -751,7 +762,7 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
     // Zipper: a car ahead in the next lane whose lane ends, signalling into ours: let it in (follow it as the car ahead,
     // a shorter headway). Only seen once it changed lanes, at 112 km/h the one behind ran into it as it came over at 59
     for (const Agent& o : world) {
-        if (!o.brain || o.veh == veh || !o.x->brainMustMerge || now >= o.x->indicatorUntil) continue;
+        if (!o.brain || o.veh == veh || !(o.x->brainMustMerge || o.x->brainBlocked) || now >= o.x->indicatorUntil) continue;
         const CVector2D rel = o.pos - me.pos;
         const float along = CVector2D::Dot(rel, me.fwd), across = CVector2D::Cross(me.fwd, rel); // across > 0: on our left
         if (along < 0.0f || along > 80.0f || std::abs(across) < 2.5f || std::abs(across) > 8.5f || CVector2D::Dot(o.fwd, me.fwd) < 0.9f) continue;
@@ -759,6 +770,9 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
         const float gap = along - e.halfL - o.halfL;
         if (gap < 0.5f) continue;                                // beside us: it waits for the gap behind
         const float aZ = Idm(e.v, o.speed, gap, e.a, e.b, e.T * 0.6f, e.s0, e.vdes);
+        // (one stuck behind a car standing in its lane: let in only if that takes no more than comfortable braking; stopped
+        // behind the player on the freeway, every gap closed before it was out and it gave up, 45 s)
+        if (o.x->brainBlocked && !o.x->brainMustMerge && aZ < -e.b) continue;
         if (aZ < aCmd) { aCmd = aZ; lim = LIMIT_YIELD; }
     }
     if (lanes < 2) x.brainMustMerge = false;
@@ -774,7 +788,7 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
         }
         if (best < aCmd - 0.05f) { aCmd = best; lim = LIMIT_YIELD; yielding = true; }
     }
-    if (emergency && aCmd > -e.bMax * 0.6f && e.v > 2.0f) { aCmd = std::min(aCmd, -e.bMax * 0.6f); lim = LIMIT_YIELD; statEmergency++; }
+    if (emergency && aCmd > -e.bMax * 0.6f && e.v > 2.0f) { aCmd = std::min(aCmd, -e.bMax * 0.6f); lim = LIMIT_EMERGENCY; statEmergency++; }
     aCmd = std::clamp(aCmd, -e.bMax * 1.2f, e.a);
 
     // Its sensors (who is beside, behind and ahead of it, by the bodies): the last word on moving sideways
@@ -789,7 +803,7 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
         const float need = e.v * e.v / (2.0f * gap);
         if (need > 1.5f || gap < 2.0f) {
             const float aE = gap < 2.0f ? -e.bMax : -std::min(need, e.bMax);
-            if (aE < aCmd) { aCmd = aE; lim = LIMIT_YIELD; }
+            if (aE < aCmd) { aCmd = aE; lim = LIMIT_LANE_END; }
         }
         const bool mergeLeft = x.dropLanes <= x.brainLane; // (the lanes that go on are the left ones)
         const Sense& level = sur.z[mergeLeft ? Z_LEFT : Z_RIGHT];
@@ -802,6 +816,7 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
     // stuck behind a car standing in the lane for good: out of it at any speed, junction near or not (stopped behind a
     // parked car, the change was never looked at again: under 4 m/s)
     const bool blocked = keepNb.lead && keepNb.leadGap < 40.0f && IsBlocker(*keepNb.lead);
+    x.brainBlocked = blocked && e.v < 3.0f && lanes >= 2;
     if (lanes >= 2 && x.laneState == LANE_KEEP && now - x.brainLaneTick > 500 && (e.v > 4.0f || blocked || x.brainMustMerge) && x.brainLineOk) {
         x.brainLaneTick = now;
         const float interval = std::max(cfgMinChangeInterval, prof.laneChangeInterval) * 1000.0f;
@@ -846,6 +861,9 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
                     followerOld = nb.back->brain ? nb.back->accel : 0.0f;
                 }
                 const float aNew = IdmBehind(e, nb);
+                // safe for itself too: no harder than its comfortable braking behind the one it gets in that lane (a
+                // route change at 47 km/h into a lane with a car standing 16 m on: the route's bonus outweighed it)
+                if (aNew < -std::max(e.b, 3.0f)) { why += Format("own brake %.1f", aNew); continue; }
                 float gain = aNew - aKeep + cfgPoliteness * std::min(followerNew - followerOld, 0.0f);
                 if (prof.keepRight > 0) gain += (L > x.brainLane ? 0.25f : -0.25f) * prof.keepRight;
                 else if (prof.keepRight < 0) gain += L < x.brainLane ? 0.2f : -0.2f;
@@ -924,6 +942,10 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
         x.indicator = sigLane > x.brainLane ? 1 : -1;
         x.indicatorUntil = now + 400;
     }
+    else if (x.brainBlocked && x.laneState == LANE_KEEP) { // (asking the next lane to let it out: left if there is one)
+        x.indicator = x.brainLane > 0 ? -1 : 1;
+        x.indicatorUntil = now + 400;
+    }
     else if (x.turnSide != 0 && x.turnDist < std::max(40.0f, e.v * 4.0f)) {
         x.indicator = x.turnSide;
         x.indicatorUntil = now + 400;
@@ -944,6 +966,7 @@ static void Plan(CVehicle* veh, ExtendedData& x, float desired, float accel, flo
     // what the rest of the mod and AutoTest read
     x.brainLeadGap = std::min(leaderGap, keepNb.leadGap);
     x.brainAccel = aCmd;
+    if (aCmd < -3.0f && (aCmd < x.brakePeakA || now - x.brakePeakAt > 600)) { x.brakePeakA = aCmd; x.brakePeakLim = lim; x.brakePeakAt = now; }
     x.brainOn = true;
     x.brainFrame = frameCounter;
     x.valid = true;
