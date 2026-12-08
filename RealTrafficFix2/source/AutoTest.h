@@ -311,6 +311,11 @@ static bool noTraffic = false;   // no other cars either: only the test car's ow
 static bool suiteMode = false;
 static std::string suiteLabel;   // the scenario and run, on screen
 static void InitSuite(CIniReader& ini);
+// Scenario = human: the player drives in the test town among the brain's traffic (HumanDrive.h)
+static bool humanMode = false;
+static int humanPlayerHits = 0;  // collisions with the player's car
+static std::string humanHud;     // its numbers, on screen
+static void InitHuman(CIniReader& ini);
 static unsigned int stopAt = 0;
 
 static std::unordered_map<CVehicle*, History> histories;
@@ -495,6 +500,7 @@ void Init(const std::string& moduleDir) {
         << " started " << WallClock() << "\n";
     out.flush();
     InitSuite(ini);
+    InitHuman(ini);
     cfgTestMode = true; // debug overlay on the screenshots
 }
 
@@ -583,8 +589,9 @@ void Draw() {
         CFont::SetEdge(1);
         CFont::SetScale(0.4f, 0.9f);
         CFont::PrintString(10.0f, 40.0f, Format("AUTOTEST %s  %s  t=%.1f min  driven %.2f km  contacts %d  oscillations %d  jams %d  bypasses %d  %s",
-            vanilla ? "VANILLA" : "MOD", suiteMode ? suiteLabel.c_str() : locIndex >= 0 && locIndex < NUM_LOCATIONS ? locations[locIndex].name : "-", Minutes(),
+            vanilla ? "VANILLA" : "MOD", suiteMode || humanMode ? suiteLabel.c_str() : locIndex >= 0 && locIndex < NUM_LOCATIONS ? locations[locIndex].name : "-", Minutes(),
             distanceDriven / 1000.0f, collisionCount, oscillationCount, jamCount, bypassCount, WallClock().c_str()).c_str());
+        if (!humanHud.empty()) CFont::PrintString(10.0f, 62.0f, humanHud.c_str());
     }
     if (!pendingShot.empty()) {
         JPegCompressScreenToFile(pendingShot.c_str());
@@ -806,6 +813,10 @@ static void OnCollision(CVehicle* a, CVehicle* b, float intensity) {
     else if ((!strcmp(sideA, "front") && !strcmp(sideB, "rear")) || (!strcmp(sideA, "rear") && !strcmp(sideB, "front"))) type = "rear-end";
     else if (!strcmp(sideA, "front") && !strcmp(sideB, "front")) type = "head-on";
     else type = "side";
+    if (humanMode) {
+        CVehicle* pv = FindPlayerVehicle(-1, false);
+        if (pv && (a == pv || b == pv)) { humanPlayerHits++; type = "player " + type; }
+    }
 
     collisionCount++;
     typeCounts[type]++;
@@ -925,6 +936,7 @@ static void RemoveTestCar() {
 }
 
 #include "Scenarios.h"
+#include "HumanDrive.h"
 
 // Car path node closest to (x, y) with a legal direction to drive away from it
 static bool FindStartNode(float x, float y, float z, bool highway, CVector& outPos, float& outHeading) {
@@ -1062,7 +1074,7 @@ void Update() {
         Command<COMMAND_SET_TIME_OF_DAY>(13, 0);
         Command<COMMAND_FORCE_WEATHER_NOW>(0);
         out << "Game ready, starting at " << WallClock() << "\n";
-        state = suiteMode ? SUITE : TELEPORT;
+        state = suiteMode || humanMode ? SUITE : TELEPORT;
         return;
 
     case TELEPORT: {
@@ -1546,7 +1558,7 @@ void Update() {
         break;
     }
     case SUITE:
-        if (UpdateSuite(player, now)) state = DONE;
+        if (humanMode ? UpdateHuman(player, now) : UpdateSuite(player, now)) state = DONE;
         break;
     default: break;
     }

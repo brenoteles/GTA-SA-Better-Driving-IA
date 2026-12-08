@@ -267,6 +267,38 @@ static bool ScPlace(const ScCar& c, CVector& pos, CVector2D& dir) {
     return best < 40.0f;
 }
 
+// A car on the road at pos going dir at speed m/s, ours (the game never removes it), with a driver of that profile going
+// to dest (parked: no driver)
+static bool ScCreateCar(int model, const CVector& pos, const CVector2D& dir, float speed, bool parked, eDriverProfile prof,
+    const CVector2D& dest, int& handle, int& driver, CVehicle*& veh) {
+    bool ground = false;
+    const float gz = FindGroundZ({ pos.x, pos.y, pos.z + 3.0f }, &ground);
+    Command<COMMAND_CLEAR_AREA>(pos.x, pos.y, pos.z, 3.0f, 0);
+    Command<COMMAND_CREATE_CAR>(model, pos.x, pos.y, (ground ? gz : pos.z) + 1.0f, &handle);
+    veh = CPools::GetVehicle(handle);
+    if (!veh) return false;
+    Command<COMMAND_SET_CAR_HEADING>(handle, CGeneral::GetATanOfXY(dir.x, dir.y) * 57.2957795f - 90.0f);
+    static_cast<CAutomobile*>(veh)->PlaceOnRoadProperly();
+    Command<COMMAND_SET_CAR_PROOFS>(handle, 1, 1, 1, 1, 1);
+    veh->m_nCreatedBy = MISSION_VEHICLE;
+    if (parked) return true;
+    Command<COMMAND_CREATE_RANDOM_CHAR_AS_DRIVER>(handle, &driver);
+    if (!veh->m_pDriver) Command<COMMAND_CREATE_CHAR_INSIDE_CAR>(handle, 4, 7, &driver); // (male01)
+    Command<COMMAND_CAR_WANDER_RANDOMLY>(handle);
+    Command<COMMAND_SET_CAR_DRIVING_STYLE>(handle, 0);
+    Command<COMMAND_SET_CAR_CRUISE_SPEED>(handle, 20.0f);
+    veh->m_vecMoveSpeed = CVector(dir.x, dir.y, 0.0f) * (speed / GAME_SPEED_TO_MPS);
+    ExtendedData& x = vehExData.Get(veh);
+    x.forceDrive = true;
+    x.bInitialized = true;
+    x.profile = prof;
+    x.bRacer = profiles[prof].racingLogic;
+    x.aggression = profiles[prof].aggression;
+    x.speedVariation = 1.0f;
+    SetFixedDestination(veh, dest);
+    return true;
+}
+
 static void ScSpawn(ScRunCar& rc, const ScCar& c, int index) {
     WdStage("suite: spawn", index);
     // Its model, or the next one of the list that is loaded, and the spare driver's (a car or ped can't be created with
@@ -301,34 +333,29 @@ static void ScSpawn(ScRunCar& rc, const ScCar& c, int index) {
         }
     }
     rc.spawned = true;
-    bool ground = false;
-    const float gz = FindGroundZ({ pos.x, pos.y, pos.z + 3.0f }, &ground);
-    Command<COMMAND_CLEAR_AREA>(pos.x, pos.y, pos.z, 3.0f, 0);
-    Command<COMMAND_CREATE_CAR>(model, pos.x, pos.y, (ground ? gz : pos.z) + 1.0f, &rc.handle);
-    rc.veh = CPools::GetVehicle(rc.handle);
-    if (!rc.veh) { rc.failed = true; out << Format("    car %d: not created\n", index); return; }
-    Command<COMMAND_SET_CAR_HEADING>(rc.handle, CGeneral::GetATanOfXY(dir.x, dir.y) * 57.2957795f - 90.0f);
-    static_cast<CAutomobile*>(rc.veh)->PlaceOnRoadProperly();
-    Command<COMMAND_SET_CAR_PROOFS>(rc.handle, 1, 1, 1, 1, 1);
-    rc.veh->m_nCreatedBy = MISSION_VEHICLE; // ours: the game never removes it
+    if (!ScCreateCar(model, pos, dir, v.speed, c.parked, scProfiles[index % (int)std::size(scProfiles)], CVector2D(c.destX, c.destY),
+            rc.handle, rc.driver, rc.veh)) {
+        rc.failed = true;
+        out << Format("    car %d: not created\n", index);
+        return;
+    }
     if (c.parked) { rc.arrived = true; return; } // (not counted: it stays)
-    Command<COMMAND_CREATE_RANDOM_CHAR_AS_DRIVER>(rc.handle, &rc.driver);
-    if (!rc.veh->m_pDriver) Command<COMMAND_CREATE_CHAR_INSIDE_CAR>(rc.handle, 4, 7, &rc.driver); // (male01)
-    Command<COMMAND_CAR_WANDER_RANDOMLY>(rc.handle);
-    Command<COMMAND_SET_CAR_DRIVING_STYLE>(rc.handle, 0);
-    Command<COMMAND_SET_CAR_CRUISE_SPEED>(rc.handle, 20.0f);
-    rc.veh->m_vecMoveSpeed = CVector(dir.x, dir.y, 0.0f) * (v.speed / GAME_SPEED_TO_MPS);
-    const eDriverProfile prof = scProfiles[index % (int)std::size(scProfiles)];
-    ExtendedData& x = vehExData.Get(rc.veh);
-    x.forceDrive = true;
-    x.bInitialized = true;
-    x.profile = prof;
-    x.bRacer = profiles[prof].racingLogic;
-    x.aggression = profiles[prof].aggression;
-    x.speedVariation = 1.0f;
-    SetFixedDestination(rc.veh, CVector2D(c.destX, c.destY));
     rc.lastSpeed = v.speed;
     rc.lastSpeedAt = Now();
+}
+
+// A hard brake: what was in charge of its speed then (counted by limiter in the summary, the first 150 in the log)
+static std::map<std::string, int> hardBrakeWhy;
+static void LogHardBrake(CVehicle* veh, const ExtendedData& x, float decel, float fromSpeed) {
+    std::string why = limiterNames[x.limiter];
+    if (x.limiter == LIMIT_LIGHT) why += x.lightColor == LIGHT_RED ? " red" : " yellow";
+    hardBrakeWhy[why]++;
+    static int logged = 0;
+    if (logged++ >= 150) return;
+    const CVector p = veh->GetPosition();
+    out << Format("    hard brake: car %d at (%.0f, %.0f) %.0f km/h, %.1f m/s2, %s, lead gap %.1f %.0f km/h, light %d at %.0f m, lane %s\n",
+        CPools::GetVehicleRef(veh), p.x, p.y, fromSpeed * MPS_TO_KMH, decel, why.c_str(), x.gap, x.leaderSpeed * MPS_TO_KMH, (int)x.lightColor,
+        x.lightDist, x.laneState == LANE_CHANGING ? "changing" : "keep");
 }
 
 static void ScRemove(ScRunCar& rc) {
@@ -417,6 +444,9 @@ static void WriteSuiteSummary() {
         collisions += t.collisions;
     }
     out << Format("SUITE total: %d/%d runs passed, %d collisions\n", passed, runs, collisions);
+    out << "hard brakes by limiter:";
+    for (const auto& [why, n] : hardBrakeWhy) out << Format(" %s %d;", why.c_str(), n);
+    out << "\n";
     out.flush();
 }
 
@@ -503,7 +533,7 @@ static bool UpdateSuite(CPlayerPed* player, unsigned int now) {
             const float speed = rc.veh->m_vecMoveSpeed.Magnitude() * GAME_SPEED_TO_MPS;
             if (now - rc.lastSpeedAt >= 300) {
                 const float decel = (rc.lastSpeed - speed) / ((now - rc.lastSpeedAt) / 1000.0f);
-                if (decel > 6.0f && now - rc.lastHardBrake > 1500) { rc.hardBrakes++; rc.lastHardBrake = now; }
+                if (decel > 6.0f && now - rc.lastHardBrake > 1500) { rc.hardBrakes++; rc.lastHardBrake = now; LogHardBrake(rc.veh, x, decel, rc.lastSpeed); }
                 rc.lastSpeed = speed;
                 rc.lastSpeedAt = now;
             }

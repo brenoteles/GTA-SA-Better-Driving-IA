@@ -52,9 +52,11 @@ struct Agent {
     CVector2D own[kPts];
     bool changing = false, turning = false, mustStop = false;
     float stillTime = 0.0f;
+    bool standing = false;       // not a brain car (the player): stopped 8 s with nobody right ahead of it
 };
 static std::vector<Agent> world;
 static std::unordered_map<CVehicle*, int> agentOf;
+static std::unordered_map<CVehicle*, float> otherStill; // s stopped, the cars the brain doesn't drive
 
 struct PairDecision { CVehicle* winner; unsigned int since, seen; };
 static std::unordered_map<unsigned long long, PairDecision> pairs;
@@ -108,11 +110,17 @@ static void BuildWorld() {
             const float k = sp > 2.0f ? std::clamp(v->m_vecTurnSpeed.z * GAME_SPEED_TO_MPS / sp, -0.08f, 0.08f) : 0.0f;
             float h = std::atan2(dir.y, dir.x);
             CVector2D q = a.pos;
+            // its yaw rate fading out over about a second (a person's touch on the wheel, held for 5 s, was a 12 m circle
+            // across the next lanes: the cars there braked for it)
+            const float fade = std::max(sp * 1.2f, 6.0f);
             for (int s = 0; s < kPts; s++) {
                 a.own[s] = q;
                 q += CVector2D(std::cos(h), std::sin(h)) * kDs;
-                h += k * kDs;
+                h += k * kDs * std::exp(-s * kDs / fade);
             }
+            float& still = otherStill[v];
+            still = a.speed < 0.5f ? still + CTimer::ms_fTimeStep / GAME_SPEED_TO_MPS : 0.0f;
+            a.stillTime = still;
             a.pts = nullptr;
             a.n = kPts;
         }
@@ -138,6 +146,21 @@ static void BuildWorld() {
     for (int i = 0; i < static_cast<int>(world.size()); i++) {
         if (!world[i].pts) world[i].pts = world[i].own;
         if (world[i].veh) agentOf[world[i].veh] = i;
+    }
+    // a car the brain doesn't drive stopped 8 s with nobody within 15 m ahead of it: standing there (the player parked in
+    // a lane: the cars behind waited for good)
+    for (Agent& a : world) {
+        if (a.brain || !a.veh || a.stillTime < 8.0f) continue;
+        a.standing = true;
+        for (const Agent& o : world) {
+            if (&o == &a || std::abs(o.z - a.z) > 4.0f) continue;
+            const CVector2D rel = o.pos - a.pos;
+            const float along = CVector2D::Dot(rel, a.fwd);
+            if (along > 0.0f && along < 15.0f + a.halfL && std::abs(CVector2D::Cross(a.fwd, rel)) < 2.5f) { a.standing = false; break; }
+        }
+    }
+    if (frameCounter % 300 == 0) {
+        for (auto it = otherStill.begin(); it != otherStill.end();) it = agentOf.count(it->first) ? std::next(it) : otherStill.erase(it);
     }
     // decisions not looked at for 3 s are gone
     if (frameCounter % 60 == 0) {
@@ -253,7 +276,7 @@ static bool IsBlocker(const Agent& o) {
     if (!o.veh || o.speed > 0.5f) return false;
     // (a brain car: nobody stopped right ahead of it either; in a queue every car stood 10 s and the ones behind tried to
     // steer round each other)
-    return !o.veh->m_pDriver || (o.brain && o.stillTime > 10.0f && !o.mustStop && o.x->brainLeadGap > 15.0f);
+    return !o.veh->m_pDriver || o.standing || (o.brain && o.stillTime > 10.0f && !o.mustStop && o.x->brainLeadGap > 15.0f);
 }
 
 // Sensors: the cars round it by their bodies where they are now (not by their paths, which can be wrong: a lane that
